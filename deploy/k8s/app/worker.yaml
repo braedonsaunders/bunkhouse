@@ -1,0 +1,30 @@
+# Mail, duties, approvals and assignments. On an update it takes no new work and finishes what it has;
+# database leases keep two copies from doing the same run.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker, labels: {app: worker}}
+spec:
+  replicas: 2
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: worker}}
+  template:
+    metadata: {labels: {app: worker}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 200
+      # Over physical machines first, then over nodes.
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: worker}}}
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: worker}}}
+      containers:
+        - name: worker
+          image: bunkhouse
+          command: [sh, -c, "NODE_OPTIONS=--conditions=react-server exec apps/web/node_modules/.bin/tsx apps/web/scripts/worker.mts"]
+          envFrom: [{configMapRef: {name: bunkhouse}}, {configMapRef: {name: bunkhouse-release}}, {secretRef: {name: bunkhouse}}]
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 1536Mi}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: worker}
+spec: {maxUnavailable: 1, selector: {matchLabels: {app: worker}}}

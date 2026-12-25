@@ -1,0 +1,57 @@
+# The agents' machines: one microVM per agent, on a node with KVM that takes nothing else.
+# The runner boots them and puts each one's network behind the egress proxy. Both containers share the pod's
+# network, so the proxy is always where the runner's rules point, also after either of them restarts.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: desks, labels: {app: desks}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # the agents' disks belong to one runner
+  selector: {matchLabels: {app: desks}}
+  template:
+    metadata: {labels: {app: desks}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector: {bunkhouse.dev/desks: "true"}
+      tolerations: [{key: desks, operator: Exists, effect: NoSchedule}]
+      # Forwards between a desk's own interface and the proxy. The node must allow this setting (README).
+      securityContext: {sysctls: [{name: net.ipv4.ip_forward, value: "1"}]}
+      containers:
+        - name: runner
+          image: bunkhouse-desk
+          command: [sh, -c, "NODE_OPTIONS=--conditions=react-server exec apps/web/node_modules/.bin/tsx apps/web/scripts/desk-runner.mts"]
+          # No database, storage or provider keys here on purpose: this process relays what untrusted machines do.
+          env:
+            - {name: PORT, value: "8080"}
+            - {name: BUNKHOUSE_DESK_TOKEN, valueFrom: {secretKeyRef: {name: bunkhouse, key: BUNKHOUSE_DESK_TOKEN}}}
+            - {name: BUNKHOUSE_AGENT_DISKS, value: /data/agent-disks}
+            - {name: BUNKHOUSE_SHARED_FOLDER, value: /data/shared}
+            - {name: BUNKHOUSE_EGRESS_HTTP_PORT, value: "3129"}
+            - {name: BUNKHOUSE_EGRESS_HTTPS_PORT, value: "3130"}
+            - {name: BUNKHOUSE_GUEST_DNS, value: 1.1.1.1}
+            - {name: BUNKHOUSE_DESK_IDLE_MS, value: "2700000"}  # keeps a desk running between half-hourly duties
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {httpGet: {path: /health, port: http}, periodSeconds: 3, timeoutSeconds: 5, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 30, timeoutSeconds: 10, failureThreshold: 5}
+          # NET_ADMIN for the desks' network rules; the two devices come from a device plugin, so no "privileged".
+          securityContext: {capabilities: {add: [NET_ADMIN]}}
+          resources:
+            requests: {cpu: "1", memory: 2Gi, squat.ai/kvm: 1, squat.ai/tun: 1}
+            limits: {memory: 12Gi, squat.ai/kvm: 1, squat.ai/tun: 1}
+          volumeMounts: [{name: disks, mountPath: /data/agent-disks, subPath: agent-disks}, {name: disks, mountPath: /data/shared, subPath: shared}]
+        - name: egress-proxy
+          image: bunkhouse
+          command: [sh, -c, "NODE_OPTIONS=--conditions=react-server exec apps/web/node_modules/.bin/tsx apps/web/scripts/egress-proxy.mts"]
+          env: [{name: PORT, value: "3128"}, {name: BUNKHOUSE_EGRESS_HTTP_PORT, value: "3129"}, {name: BUNKHOUSE_EGRESS_HTTPS_PORT, value: "3130"}]
+          readinessProbe: {tcpSocket: {port: 3129}, periodSeconds: 10}
+          livenessProbe: {tcpSocket: {port: 3129}, periodSeconds: 30, failureThreshold: 5}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 1Gi}}
+      volumes: [{name: disks, persistentVolumeClaim: {claimName: desks}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: desks}
+spec: {selector: {app: desks}, ports: [{name: http, port: 8080, targetPort: http}]}

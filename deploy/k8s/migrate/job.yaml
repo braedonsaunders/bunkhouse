@@ -1,0 +1,19 @@
+# Runs before the app of the same release. If it fails, the app is left as it was.
+# So a migration must also work with the previous release: add first, remove in a later release.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: bunkhouse-migrate, labels: {app: migrate}}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1200
+  template:
+    metadata: {labels: {app: migrate}}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: bunkhouse
+          command: [apps/web/node_modules/.bin/tsx, apps/web/scripts/migrate.mts]
+          envFrom: [{configMapRef: {name: bunkhouse}}, {secretRef: {name: bunkhouse}}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}

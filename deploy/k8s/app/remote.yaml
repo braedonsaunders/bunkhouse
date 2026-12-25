@@ -1,0 +1,60 @@
+# Remote desktops and terminals in the browser. Sessions live in this process, so one copy.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: remote-gateway, labels: {app: remote-gateway}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: remote-gateway}}
+  template:
+    metadata: {labels: {app: remote-gateway}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: remote-gateway
+          image: bunkhouse
+          command: [sh, -c, "NODE_OPTIONS=--conditions=react-server exec apps/web/node_modules/.bin/tsx apps/web/scripts/remote-gateway.mts"]
+          env:
+            - {name: PORT, value: "8090"}
+            - {name: BUNKHOUSE_REMOTE_BRIDGE_PORT, value: "8091"}
+            - {name: GUACD_HOST, value: guacd}
+            - {name: BUNKHOUSE_REMOTE_GATEWAY_TOKEN, valueFrom: {secretKeyRef: {name: bunkhouse, key: BUNKHOUSE_REMOTE_GATEWAY_TOKEN}}}
+            - {name: BUNKHOUSE_REMOTE_CIPHER_KEY, valueFrom: {secretKeyRef: {name: bunkhouse, key: BUNKHOUSE_REMOTE_CIPHER_KEY}}}
+            - {name: BUNKHOUSE_REMOTE_GATEWAY_PUBLIC_URL, valueFrom: {configMapKeyRef: {name: bunkhouse, key: BUNKHOUSE_REMOTE_GATEWAY_PUBLIC_URL, optional: true}}}
+          ports: [{name: http, containerPort: 8090}, {name: bridge, containerPort: 8091}]
+          readinessProbe: {tcpSocket: {port: http}, periodSeconds: 5}
+          livenessProbe: {tcpSocket: {port: http}, periodSeconds: 20, failureThreshold: 5}
+          resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 1Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: remote-gateway}
+spec: {selector: {app: remote-gateway}, ports: [{name: http, port: 8090, targetPort: http}, {name: bridge, port: 8091, targetPort: bridge}]}
+---
+# Speaks RDP, VNC and SSH for the remote gateway.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: guacd, labels: {app: guacd}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: guacd}}
+  template:
+    metadata: {labels: {app: guacd}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: guacd
+          image: guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+          ports: [{name: guacd, containerPort: 4822}]
+          readinessProbe: {tcpSocket: {port: guacd}, periodSeconds: 10}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: guacd}
+spec: {selector: {app: guacd}, ports: [{name: guacd, port: 4822, targetPort: guacd}]}
