@@ -1,26 +1,14 @@
 name: CI + Deploy (dev)
 
-# Every push to main: typecheck gate → publish the image to ghcr → point the
-# Dokploy "bunkhouse" compose at the new tag and redeploy → wait for the
-# public host to serve again.
-#
-# Secrets: DOKPLOY_URL (http://dokploy:3000 — the panel is LAN-only, reached
-#          from the shared self-hosted runner over dokploy-network),
-#          DOKPLOY_TOKEN (x-api-key), DOKPLOY_COMPOSE_ID (bunkhouse compose).
-#
-# The deploy job runs on the shared Dokploy runner (bunkhouse-runner in the
-# github-runners project); check/build stay on GitHub-hosted runners.
+# Every push to main: typecheck gate → publish the image to ghcr → publish the
+# release the cluster pulls (deploy/k8s/README.md). No secrets beyond this
+# run's own registry token, and no runner on the company network.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      imageTag:
-        description: 'Deploy an already-built, prevalidated GHCR image tag (leave blank for the normal checked build)'
-        type: string
-        required: false
-        default: ''
       contextReleaseTag:
         description: 'Build a prevalidated deployment context attached to this exact GitHub release tag'
         type: string
@@ -31,21 +19,6 @@ on:
         type: string
         required: false
         default: ''
-      diagnosticsOnly:
-        description: 'Report redacted deployment state without changing services'
-        type: boolean
-        required: false
-        default: false
-      includeStartupLogs:
-        description: 'Include redacted web startup logs in diagnostic mode'
-        type: boolean
-        required: false
-        default: false
-      recoverSwarm:
-        description: 'Reclaim unused Docker cache and restart Bunkhouse services on imageTag without Dokploy'
-        type: boolean
-        required: false
-        default: false
 
 concurrency:
   group: deploy-dev
@@ -73,8 +46,8 @@ env:
 
 jobs:
   check:
-    if: ${{ inputs.diagnosticsOnly != true && inputs.imageTag == '' && inputs.contextReleaseTag == '' }}
-    runs-on: ubuntu-latest
+    if: ${{ inputs.contextReleaseTag == '' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
@@ -175,13 +148,10 @@ jobs:
     if: >-
       ${{
         always() &&
-        inputs.diagnosticsOnly != true &&
-        inputs.recoverSwarm != true &&
-        inputs.imageTag == '' &&
         (inputs.contextReleaseTag != '' || needs.check.result == 'success')
       }}
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.image-tag.outputs.tag }}
@@ -234,7 +204,7 @@ jobs:
           push: true
           tags: |
             ${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}
-            ${{ env.IMAGE_NAME }}:latest
+            ${{ github.ref == 'refs/heads/main' && format('{0}:latest', env.IMAGE_NAME) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
 
@@ -257,627 +227,53 @@ jobs:
             BUNKHOUSE_TAG=${{ steps.image-tag.outputs.tag }}
           tags: |
             ${{ env.IMAGE_NAME }}:${{ steps.image-tag.outputs.tag }}${{ env.DESK_TAG_SUFFIX }}
-            ${{ env.IMAGE_NAME }}:latest${{ env.DESK_TAG_SUFFIX }}
+            ${{ github.ref == 'refs/heads/main' && format('{0}:latest{1}', env.IMAGE_NAME, env.DESK_TAG_SUFFIX) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
 
-  deploy:
+  # Publish the release: the Kubernetes files plus the exact digest of the image
+  # just built, as one versioned artifact. The cluster (Flux) watches for new
+  # versions, migrates the database, then rolls the app, so this workflow holds
+  # no cluster access. See deploy/k8s/README.md.
+  release:
     needs: [check, build]
-    if: >-
-      ${{
-        always() &&
-        inputs.diagnosticsOnly != true &&
-        inputs.recoverSwarm != true &&
-        (
-          (inputs.imageTag != '' && needs.check.result == 'skipped' && needs.build.result == 'skipped') ||
-          (
-            inputs.imageTag == '' &&
-            needs.build.result == 'success' &&
-            (
-              (inputs.contextReleaseTag != '' && needs.check.result == 'skipped') ||
-              (inputs.contextReleaseTag == '' && needs.check.result == 'success')
-            )
-          )
-        )
-      }}
-    runs-on: [self-hosted, linux, x64, dokploy]
-    timeout-minutes: 20
-    environment: dev
+    if: ${{ always() && needs.build.result == 'success' && (needs.check.result == 'success' || inputs.contextReleaseTag != '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # A run on another branch gets a pre-release version, which production ignores.
+      VERSION: 1.0.${{ github.run_number }}${{ github.ref != 'refs/heads/main' && '-branch' || '' }}
+      IMAGE_TAG: ${{ needs.build.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Verify the prebuilt image
-        if: ${{ inputs.imageTag != '' }}
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_TAG: ${{ inputs.imageTag }}
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: fluxcd/flux2/action@v2.10.2
+        with:
+          version: 2.10.2
+      - name: Pin the images of this commit
         run: |
           set -euo pipefail
-          case "$IMAGE_TAG" in
-            ''|*[!A-Za-z0-9._-]*) echo "::error::Invalid GHCR image tag"; exit 1 ;;
-          esac
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
-          docker manifest inspect "${IMAGE_NAME}:${IMAGE_TAG}" >/dev/null
-          echo "Verified prebuilt image ${IMAGE_NAME}:${IMAGE_TAG}"
-          # The runner image is deployed from the same tag, so a redeploy of a
-          # tag built before the runner had its own image would point the desk
-          # host at something that does not exist. Fail here, where it reads as a
-          # missing artifact, rather than on the host as a pull error.
-          if docker manifest inspect "${IMAGE_NAME}:${IMAGE_TAG}${DESK_TAG_SUFFIX}" >/dev/null 2>&1; then
-            echo "Verified prebuilt desk-runner image ${IMAGE_NAME}:${IMAGE_TAG}${DESK_TAG_SUFFIX}"
-          else
-            echo "::error title=No desk-runner image for this tag::${IMAGE_NAME}:${IMAGE_TAG}${DESK_TAG_SUFFIX} does not exist. Redeploy a tag built after the desk runner became a CI artifact, or rebuild this one."
-            exit 1
-          fi
-
-      - name: Point Dokploy at the new image tag
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-          NEW_TAG: ${{ inputs.imageTag || needs.build.outputs.tag }}
-          # Where this deployment's durable storage lives. Repository variables
-          # rather than literals in the compose: the file is written to be
-          # public, and one company's NFS export is not part of the product.
-          NFS_ADDR: ${{ vars.BUNKHOUSE_NFS_ADDR }}
-          NFS_EXPORT: ${{ vars.BUNKHOUSE_NFS_EXPORT }}
-          # Where the agent desks live. The runner is on its own host (it needs
-          # nested virtualisation, which the Dokploy VM deliberately does not
-          # have), so the app reaches it across the LAN and the bearer token is
-          # what guards that hop. Both are configuration, not product: the
-          # address is a repository variable and the token a secret. Leave
-          # either unset and the desk abilities simply fail closed.
-          DESK_URL: ${{ vars.BUNKHOUSE_DESK_URL }}
-          DESK_TOKEN: ${{ secrets.BUNKHOUSE_DESK_TOKEN }}
-          LIVEKIT_NODE_IP: ${{ vars.LIVEKIT_NODE_IP }}
-          LIVEKIT_TURN_DOMAIN: ${{ vars.LIVEKIT_TURN_DOMAIN }}
+          app="$(docker buildx imagetools inspect "$IMAGE_NAME:$IMAGE_TAG" --format '{{.Manifest.Digest}}')"
+          desk="$(docker buildx imagetools inspect "$IMAGE_NAME:$IMAGE_TAG$DESK_TAG_SUFFIX" --format '{{.Manifest.Digest}}')"
+          for digest in "$app" "$desk"; do [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; done
+          sed -i \
+            -e "s|newTag: latest-desk}|newTag: $IMAGE_TAG$DESK_TAG_SUFFIX, digest: \"$desk\"}|" \
+            -e "s|newTag: latest}|newTag: $IMAGE_TAG, digest: \"$app\"}|" deploy/k8s/images/kustomization.yaml
+          sed -i "s/BUNKHOUSE_REVISION=unreleased/BUNKHOUSE_REVISION=$IMAGE_TAG/" deploy/k8s/app/kustomization.yaml
+          kubectl kustomize deploy/k8s/migrate > /dev/null
+          kubectl kustomize deploy/k8s/app > rendered.yaml
+          grep -q "$IMAGE_NAME:$IMAGE_TAG@$app" rendered.yaml
+          grep -q "$IMAGE_NAME:$IMAGE_TAG$DESK_TAG_SUFFIX@$desk" rendered.yaml
+          if grep -q "$IMAGE_NAME:latest" rendered.yaml; then echo "an image is not pinned" >&2; exit 1; fi
+          rm rendered.yaml
+      - name: Publish the release
         run: |
-          set -euo pipefail
-          # Fail here, naming the variable, rather than letting an empty value
-          # reach the compose and mount agent workspaces onto nothing.
-          : "${NFS_ADDR:?repository variable BUNKHOUSE_NFS_ADDR is not set}"
-          : "${NFS_EXPORT:?repository variable BUNKHOUSE_NFS_EXPORT is not set}"
-          : "${LIVEKIT_NODE_IP:?repository variable LIVEKIT_NODE_IP is not set}"
-          : "${LIVEKIT_TURN_DOMAIN:?repository variable LIVEKIT_TURN_DOMAIN is not set}"
-          base="${DOKPLOY_URL%/}"
-          current="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/compose.one" --data-urlencode "composeId=$COMPOSE_ID")"
-          new_env="$(echo "$current" | jq -r '.env // ""')"
-
-          # Replace the line if Dokploy already carries the key, append it if
-          # not. Values hold ':' and '/' but never '|', so '|' delimits safely.
-          upsert() {
-            if printf '%s\n' "$new_env" | grep -q "^$1="; then
-              new_env="$(printf '%s\n' "$new_env" | sed "s|^$1=.*|$1=$2|")"
-            else
-              new_env="$(printf '%s\n%s=%s\n' "$new_env" "$1" "$2")"
-            fi
-          }
-          upsert BUNKHOUSE_TAG "$NEW_TAG"
-          upsert BUNKHOUSE_NFS_ADDR "$NFS_ADDR"
-          upsert BUNKHOUSE_NFS_EXPORT "$NFS_EXPORT"
-          upsert LIVEKIT_NODE_IP "$LIVEKIT_NODE_IP"
-          upsert LIVEKIT_TURN_DOMAIN "$LIVEKIT_TURN_DOMAIN"
-
-          # The desk pair is optional on purpose. A deployment without a desk
-          # host is a supported shape — it is the one every developer without
-          # KVM already runs — so an unset address must leave whatever Dokploy
-          # already holds alone rather than blanking it.
-          if [ -n "${DESK_URL:-}" ]; then
-            upsert BUNKHOUSE_DESK_URL "$DESK_URL"
-          fi
-          if [ -n "${DESK_TOKEN:-}" ]; then
-            upsert BUNKHOUSE_DESK_TOKEN "$DESK_TOKEN"
-          fi
-
-          # LiveKit, SIP, and egress use the same HA Redis deployment already
-          # configured for Bunkhouse. Their config schema needs separate
-          # address/password/database fields, so derive those fields from the
-          # authoritative URL without emitting the credential to the log.
-          redis_url="$(printf '%s\n' "$new_env" \
-            | awk -F= '$1 == "BUNKHOUSE_REDIS_URL" { print substr($0, index($0, "=") + 1) }' \
-            | tail -1)"
-          : "${redis_url:?BUNKHOUSE_REDIS_URL is not set in Dokploy}"
-          redis_parts="$(REDIS_URL="$redis_url" node -e '
-            const url = new URL(process.env.REDIS_URL);
-            const db = url.pathname.replace(/^\//, "") || "0";
-            process.stdout.write([
-              `${url.hostname}:${url.port || "6379"}`,
-              decodeURIComponent(url.password),
-              db,
-            ].join("\t"));
-          ')"
-          IFS=$'\t' read -r redis_address redis_password redis_db <<< "$redis_parts"
-          : "${redis_address:?could not derive the HA Redis address}"
-          : "${redis_password:?could not derive the HA Redis password}"
-          : "${redis_db:?could not derive the HA Redis database}"
-          upsert BUNKHOUSE_MEDIA_REDIS_ADDRESS "$redis_address"
-          upsert BUNKHOUSE_MEDIA_REDIS_PASSWORD "$redis_password"
-          upsert BUNKHOUSE_MEDIA_REDIS_DB "$redis_db"
-
-          compose_file="$(cat deploy/dokploy.compose.yaml)"
-          jq -n --arg id "$COMPOSE_ID" --arg env "$new_env" --arg composeFile "$compose_file" \
-            '{composeId:$id, env:$env, composeFile:$composeFile}' \
-            | curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-                -H 'content-type: application/json' \
-                -X POST "$base/api/compose.update" --data @- > /dev/null
-          echo "Dokploy compose source is current and BUNKHOUSE_TAG=${NEW_TAG}"
-
-      # TURN is a raw TCP protocol after TLS termination, not HTTP. The HA edge
-      # owns its SNI route and forwards to LiveKit's dedicated host port. An
-      # inner Dokploy HTTP domain for the same host only starts a failing ACME
-      # order and can never carry TURN, so remove the obsolete entry safely.
-      - name: Remove the obsolete inner TURN HTTP domain
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-        run: |
-          set -euo pipefail
-          base="${DOKPLOY_URL%/}"
-          current="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/compose.one" --data-urlencode "composeId=$COMPOSE_ID")"
-          turn_host="$(echo "$current" | jq -r '.env // ""' \
-            | awk -F= '$1 == "LIVEKIT_TURN_DOMAIN" { print substr($0, index($0, "=") + 1) }' \
-            | tail -1)"
-          turn_host="${turn_host:-turn.example.com}"
-          domains="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/domain.byComposeId" --data-urlencode "composeId=$COMPOSE_ID")"
-
-          domain_ids="$(echo "$domains" | jq -r --arg host "$turn_host" '.[] | select(.host == $host) | .domainId')"
-          if [ -z "$domain_ids" ]; then
-            echo "No obsolete Dokploy TURN domain remains: $turn_host"
-            exit 0
-          fi
-
-          while IFS= read -r domain_id; do
-            jq -n --arg domainId "$domain_id" '{domainId:$domainId}' \
-              | curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-                  -H 'content-type: application/json' \
-                  -X POST "$base/api/domain.delete" --data @- > /dev/null
-          done <<< "$domain_ids"
-          echo "Removed obsolete Dokploy HTTP route: $turn_host"
-
-      - name: Trigger deployment
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-        run: |
-          set -euo pipefail
-          base="${DOKPLOY_URL%/}"
-          # Remember the latest deployment before queuing this one. Polling
-          # the unfiltered list can otherwise see an earlier successful row
-          # and declare success before Dokploy inserts the new deployment.
-          baseline="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/deployment.allByCompose" --data-urlencode "composeId=$COMPOSE_ID" \
-            | jq -r 'sort_by(.createdAt) | last | .createdAt // ""')"
-          echo "DOKPLOY_DEPLOY_BASELINE=$baseline" >> "$GITHUB_ENV"
-          curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -H 'content-type: application/json' \
-            -X POST "$base/api/compose.deploy" \
-            --data "{\"composeId\":\"$COMPOSE_ID\"}"
-          echo "Deployment queued"
-
-      - name: Wait for Dokploy deployment to finish
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NEW_TAG: ${{ inputs.imageTag || needs.build.outputs.tag }}
-          PUBLIC_URL: ${{ vars.BUNKHOUSE_PUBLIC_URL }}
-        run: |
-          set -euo pipefail
-          base="${DOKPLOY_URL%/}"
-
-          # Dokploy's queue worker has occasionally recorded an error (or left
-          # a job queued forever) after Swarm has already accepted the stack.
-          # A status row is not the deployment: the authoritative proof is the
-          # exact image on every Bunkhouse process, all desired replicas
-          # running, and the public app serving. Never accept an old healthy
-          # version as success for a new deployment.
-          deployment_is_live() {
-            local compose app_name expected service image desired running code
-            compose="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-              -G "$base/api/compose.one" --data-urlencode "composeId=$COMPOSE_ID")" || return 1
-            app_name="$(printf '%s' "$compose" | jq -r '.appName // empty')"
-            [ -n "$app_name" ] || return 1
-            expected="${IMAGE_NAME}:${NEW_TAG}"
-            for unit in web worker voice-agent; do
-              service="${app_name}_${unit}"
-              image="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service" 2>/dev/null)" || return 1
-              image="${image%%@*}"
-              [ "$image" = "$expected" ] || return 1
-              desired="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$service" 2>/dev/null)" || return 1
-              running="$(docker service ps --filter desired-state=running --format '{{.CurrentState}}' "$service" 2>/dev/null \
-                | grep -c '^Running' || true)"
-              [ "$running" -ge "$desired" ] || return 1
-            done
-            if [ -n "${PUBLIC_URL:-}" ]; then
-              code="$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_URL%/}/login" || true)"
-              [ "$code" = "200" ] || return 1
-            fi
-          }
-
-          # Narrow fallback for this compose only. Output is suppressed because
-          # Dokploy's thrown command text contains the base64-encoded env file;
-          # even encoded credentials never belong in CI logs. A non-zero return
-          # is tolerated here only long enough to run the authoritative checks
-          # above — Swarm can recover a transient task after deployCompose exits.
-          deploy_compose_directly() {
-            local dokploy_container
-            dokploy_container="$(docker ps --filter 'ancestor=dokploy/dokploy' --format '{{.ID}}' | head -n 1)"
-            [ -n "$dokploy_container" ] || return 1
-            docker exec -e DOKPLOY_TARGET_COMPOSE_ID="$COMPOSE_ID" "$dokploy_container" \
-              node --input-type=module -e '
-                const { deployCompose } = await import("/app/node_modules/@dokploy/server/dist/services/compose.js");
-                try {
-                  await deployCompose({
-                    composeId: process.env.DOKPLOY_TARGET_COMPOSE_ID,
-                    titleLog: "CI direct fallback",
-                    descriptionLog: "Dokploy queue did not complete",
-                  });
-                } catch {
-                  process.exitCode = 1;
-                }
-              ' >/dev/null 2>&1
-          }
-
-          # If Dokploy's queue and its compose-scoped fallback are both down,
-          # move only the existing application services to the image already
-          # recorded in Dokploy. This preserves every service setting while
-          # carrying fresh GHCR credentials to Swarm's worker nodes.
-          update_bunkhouse_services_directly() {
-            local compose app_name expected service
-            compose="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-              -G "$base/api/compose.one" --data-urlencode "composeId=$COMPOSE_ID")" || return 1
-            app_name="$(printf '%s' "$compose" | jq -r '.appName // empty')"
-            [ -n "$app_name" ] || return 1
-            expected="${IMAGE_NAME}:${NEW_TAG}"
-            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
-            for unit in web worker voice-agent; do
-              service="${app_name}_${unit}"
-              docker service update --detach=true --with-registry-auth --image "$expected" "$service" >/dev/null
-            done
-          }
-
-          for i in $(seq 1 60); do
-            sleep 10
-            latest="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-              -G "$base/api/deployment.allByCompose" --data-urlencode "composeId=$COMPOSE_ID" \
-              | jq -r --arg baseline "$DOKPLOY_DEPLOY_BASELINE" \
-                '[.[] | select(.createdAt > $baseline)] | sort_by(.createdAt) | last | .status // "queued"')"
-            echo "current deployment status: $latest"
-            if [ "$latest" = "done" ]; then exit 0; fi
-            if deployment_is_live; then
-              echo "::warning::Dokploy status is $latest, but the exact Bunkhouse image and all live gates are healthy."
-              exit 0
-            fi
-            if [ "$latest" = "error" ]; then
-              echo "::warning::Dokploy queue reported an error; trying the compose-scoped fallback."
-              break
-            fi
-            # Patience before the fallback, because the fallback RACES Dokploy.
-            #
-            # This used to give up after one minute. Dokploy routinely takes
-            # longer than that to start a queued deployment — measured at 4m49s
-            # on a two-application project, which was this app queued behind the
-            # desk runner's deployment (the desk now deploys after the app; see
-            # the last step of this job) — so the common case became: bail at
-            # 60s, update the swarm services directly, and then wait for an image
-            # to become healthy while Dokploy is concurrently deploying the same
-            # stack. Both finished successfully and the step still reported
-            # failure, which is the worst of the three outcomes: a red pipeline
-            # over a green deployment.
-            #
-            # The loop's own budget is ten minutes and it exits the moment the
-            # deployment is done or the live gates pass, so waiting longer here
-            # costs nothing when things are working. Seven and a half minutes
-            # leaves the fallback real time while making it a last resort rather
-            # than the default path.
-            if [ "$latest" = "queued" ] && [ "$i" -ge 45 ]; then
-              echo "::warning::Dokploy queue has not started after seven minutes; trying the compose-scoped fallback."
-              break
-            fi
-          done
-
-          if deploy_compose_directly; then
-            echo "Compose-scoped fallback returned successfully."
-          else
-            echo "::warning::Compose-scoped fallback returned non-zero; updating the existing Bunkhouse services directly."
-          fi
-          if update_bunkhouse_services_directly; then
-            echo "Existing Bunkhouse services now target ${IMAGE_NAME}:${NEW_TAG}."
-          else
-            echo "::warning::Direct Bunkhouse service update returned non-zero; checking whether Swarm recovered the tasks."
-          fi
-          for _ in $(seq 1 60); do
-            sleep 5
-            if deployment_is_live; then
-              echo "Exact Bunkhouse image, replicas, and public health verified."
-              exit 0
-            fi
-          done
-          echo "::error::The exact Bunkhouse image did not become healthy after the compose-scoped fallback."
-          exit 1
-
-      - name: Production health gate
-        env:
-          PUBLIC_URL: ${{ vars.BUNKHOUSE_PUBLIC_URL }}
-        run: |
-          set -euo pipefail
-          if [ -z "${PUBLIC_URL:-}" ]; then
-            echo "::warning::repository variable BUNKHOUSE_PUBLIC_URL is not set — skipping the health check."
-            exit 0
-          fi
-          host="${PUBLIC_URL#*://}"
-          for i in $(seq 1 120); do
-            sleep 5
-            code="$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_URL%/}/login" || true)"
-            echo "https status: $code"
-            if [ "$code" = "200" ]; then
-              echo "$host is serving"
-              exit 0
-            fi
-          done
-          echo "::error::The deployed application did not become healthy within 10 minutes."
-          exit 1
-
-      - name: LiveKit media-plane health gate
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-        run: |
-          set -euo pipefail
-          base="${DOKPLOY_URL%/}"
-          app_name=""
-          if compose="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/compose.one" --data-urlencode "composeId=$COMPOSE_ID")"; then
-            app_name="$(printf '%s' "$compose" | jq -r '.appName // empty')"
-          else
-            echo "Dokploy API unavailable; deriving the service from Swarm."
-          fi
-          if [ -z "$app_name" ]; then
-            app_name="$(docker service ls --format '{{.Name}} {{.Image}}' \
-              | awk -v image="$IMAGE_NAME:" '$2 ~ "^" image && $1 ~ /_web$/ { sub(/_web$/, "", $1); print $1; exit }')"
-          fi
-          : "${app_name:?Bunkhouse web service is not present in Swarm}"
-
-          media_is_live() {
-            local unit service desired running
-            for unit in livekit livekit-egress livekit-sip voice-agent; do
-              service="${app_name}_${unit}"
-              desired="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$service" 2>/dev/null)" || return 1
-              running="$(docker service ps --filter desired-state=running --format '{{.CurrentState}}' "$service" 2>/dev/null \
-                | grep -c '^Running' || true)"
-              [ "$running" -ge "$desired" ] || return 1
-            done
-          }
-
-          voice_task=""
-          stable_ticks=0
-          for _ in $(seq 1 120); do
-            if media_is_live; then
-              # A voice worker retries LiveKit for roughly 100 seconds before
-              # exiting. Requiring the same task to remain running beyond that
-              # catches a 404/502 signalling route that a momentary replica
-              # count would falsely call healthy.
-              current_task="$(docker service ps --filter desired-state=running --format '{{.ID}}' "${app_name}_voice-agent" | head -n 1)"
-              if [ -n "$current_task" ] && [ "$current_task" = "$voice_task" ]; then
-                stable_ticks=$((stable_ticks + 1))
-              else
-                voice_task="$current_task"
-                stable_ticks=1
-              fi
-              if [ "$stable_ticks" -ge 21 ]; then
-                echo "LiveKit, SIP, egress, and the voice agent are stable."
-                exit 0
-              fi
-            else
-              voice_task=""
-              stable_ticks=0
-            fi
-            sleep 5
-          done
-          echo "::error::The LiveKit media plane did not become stable."
-          exit 1
-
-      # The agent desk runner is a second application on the dedicated desk
-      # host VM (see deploy/desk-runner.compose.yaml for why it cannot live
-      # on this one). It runs the same image, so it has to move with it —
-      # pinned to whatever tag it was created with, it would quietly drift a
-      # version behind the app it serves and stay there.
-      #
-      # It moves LAST, once the app is live and its gates have passed. Dokploy
-      # runs one deployment at a time, and the desk's deployment pulls two
-      # multi-gigabyte images onto the desk VM (9 minutes on 2026-11-05). When
-      # this step ran before "Trigger deployment", the app's own 8-second
-      # deployment sat queued behind it, the wait below gave up after seven
-      # minutes and fell back to updating the services itself, and Dokploy then
-      # ran the queued deployment anyway — restarting everything a second time
-      # and failing the gate over a deployment that had succeeded. Ordered this
-      # way the app never waits on the desk, and a failed app deployment leaves
-      # the desk on the version that matched the last good one.
-      - name: Point the desk runner at the same image
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          DESK_COMPOSE_ID: ${{ secrets.DOKPLOY_DESK_COMPOSE_ID }}
-          DESK_URL: ${{ vars.BUNKHOUSE_DESK_URL }}
-          NEW_TAG: ${{ inputs.imageTag || needs.build.outputs.tag }}
-        run: |
-          set -euo pipefail
-          # Checked here rather than in an `if:` — the secrets context is not
-          # available to step conditions, and using it there does not warn, it
-          # makes the whole workflow invalid so no job runs at all.
-          if [ -z "${DESK_COMPOSE_ID:-}" ]; then
-            # Two different situations, and only one of them is fine.
-            #
-            # No desk at all: the app fails closed, agents simply have no
-            # machine, and there is nothing to update. Say so and move on.
-            #
-            # A desk the APP is pointed at but this pipeline cannot deploy: the
-            # runner is pinned to whatever tag it was built with and drifts a
-            # version further behind on every deploy. It did exactly that for
-            # three weeks — the app moved, the runner did not, and the only
-            # notice anybody got was this line scrolling past in a green job.
-            # A fix to scripts/desk-runner.mts merged in that window was live
-            # nowhere. Drift this consequential must not be silent, so it is a
-            # warning annotation now rather than a log line.
-            if [ -n "${DESK_URL:-}" ]; then
-              echo "::warning title=Desk runner is drifting::The app is configured with BUNKHOUSE_DESK_URL=${DESK_URL} but DOKPLOY_DESK_COMPOSE_ID is unset, so the desk runner was NOT moved to ${NEW_TAG}. Changes to apps/web/scripts/desk-runner.mts are not live. The image exists — ${IMAGE_NAME}:${NEW_TAG}${DESK_TAG_SUFFIX} was just pushed — so all that is missing is a Dokploy compose application on the desk host and its id in DOKPLOY_DESK_COMPOSE_ID. See docs/desk-runner-deployment.md."
-            else
-              echo "No desk runner configured (DOKPLOY_DESK_COMPOSE_ID unset, no BUNKHOUSE_DESK_URL) — nothing to update."
-            fi
-            exit 0
-          fi
-          base="${DOKPLOY_URL%/}"
-          current="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/compose.one" --data-urlencode "composeId=$DESK_COMPOSE_ID")"
-          new_env="$(echo "$current" | jq -r '.env // ""')"
-          # BUNKHOUSE_DESK_TOKEN is deliberately not touched: it is a shared
-          # secret set once on both ends, and rewriting it here would break the
-          # agreement every deploy.
-          upsert() {
-            if printf '%s\n' "$new_env" | grep -q "^$1="; then
-              new_env="$(printf '%s\n' "$new_env" | sed "s|^$1=.*|$1=$2|")"
-            else
-              new_env="$(printf '%s\n%s=%s\n' "$new_env" "$1" "$2")"
-            fi
-          }
-          upsert BUNKHOUSE_TAG "$NEW_TAG"
-          compose_file="$(cat deploy/desk-runner.compose.yaml)"
-          jq -n --arg id "$DESK_COMPOSE_ID" --arg env "$new_env" --arg composeFile "$compose_file" \
-            '{composeId:$id, env:$env, composeFile:$composeFile}' \
-            | curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-                -H 'content-type: application/json' \
-                -X POST "$base/api/compose.update" --data @- > /dev/null
-          curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" -H 'content-type: application/json' \
-            -X POST "$base/api/compose.deploy" --data "{\"composeId\":\"$DESK_COMPOSE_ID\"}"
-          echo "Desk runner pointed at ${NEW_TAG}"
-
-  diagnose:
-    if: ${{ inputs.diagnosticsOnly == true }}
-    runs-on: [self-hosted, linux, x64, dokploy]
-    timeout-minutes: 5
-    environment: dev
-    steps:
-      - name: Report redacted deployment state
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
-          COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-          EXPECTED_TAG: ${{ inputs.imageTag }}
-          INCLUDE_STARTUP_LOGS: ${{ inputs.includeStartupLogs }}
-          PUBLIC_URL: ${{ vars.BUNKHOUSE_PUBLIC_URL }}
-        run: |
-          set -euo pipefail
-          base="${DOKPLOY_URL%/}"
-          app_name=""
-          if compose="$(curl -sS --fail -H "x-api-key: $DOKPLOY_TOKEN" \
-            -G "$base/api/compose.one" --data-urlencode "composeId=$COMPOSE_ID")"; then
-            app_name="$(printf '%s' "$compose" | jq -r '.appName // empty')"
-          else
-            echo "Dokploy API unavailable; deriving the service from Swarm."
-          fi
-          if [ -z "$app_name" ]; then
-            app_name="$(docker service ls --format '{{.Name}} {{.Image}}' \
-              | awk -v image="$IMAGE_NAME:" '$2 ~ "^" image && $1 ~ /_web$/ { sub(/_web$/, "", $1); print $1; exit }')"
-          fi
-          : "${app_name:?Bunkhouse web service is not present in Swarm}"
-          for unit in web worker voice-agent livekit livekit-egress livekit-sip; do
-            service="${app_name}_${unit}"
-            if ! image="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service" 2>/dev/null)"; then
-              echo "$service: missing"
-              continue
-            fi
-            desired="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$service")"
-            running="$(docker service ps --filter desired-state=running --format '{{.CurrentState}}' "$service" \
-              | grep -c '^Running' || true)"
-            echo "$service: image=${image%%@*} desired=$desired running=$running expected_tag=${EXPECTED_TAG:-unspecified}"
-            docker service ps --no-trunc \
-              --format 'task={{.Name}} state={{.CurrentState}} error={{.Error}}' "$service" | head -n 6
-          done
-          if [ "$INCLUDE_STARTUP_LOGS" = "true" ]; then
-            for unit in web worker voice-agent livekit livekit-egress livekit-sip; do
-              service="${app_name}_${unit}"
-              if ! docker service inspect "$service" >/dev/null 2>&1; then
-                continue
-              fi
-              echo "redacted_${unit}_startup_logs:"
-              docker service logs --raw --tail 100 "$service" 2>&1 \
-                | sed -E \
-                    -e 's#(postgres(ql)?|redis|https?)://[^[:space:]@/]+:[^[:space:]@]+@#\1://***:***@#g' \
-                    -e 's#(Bearer )[A-Za-z0-9._~-]+#\1***#g' \
-                    -e 's#([A-Za-z0-9_]*(TOKEN|PASSWORD|SECRET|KEY)[A-Za-z0-9_]*=)[^[:space:]]+#\1***#Ig'
-            done
-          fi
-          if [ -n "${PUBLIC_URL:-}" ]; then
-            code="$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_URL%/}/login" || true)"
-            echo "public_login_status=$code"
-          fi
-
-  recover:
-    if: ${{ inputs.recoverSwarm == true && inputs.imageTag != '' }}
-    runs-on: [self-hosted, linux, x64, dokploy]
-    timeout-minutes: 15
-    environment: dev
-    steps:
-      - name: Reclaim unused Docker data and restore application services
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RECOVERY_TAG: ${{ inputs.imageTag }}
-          PUBLIC_URL: ${{ vars.BUNKHOUSE_PUBLIC_URL }}
-        run: |
-          set -euo pipefail
-          [[ "$RECOVERY_TAG" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "::error::Recovery requires an exact commit SHA image tag."
-            exit 1
-          }
-
-          app_name="$(docker service ls --format '{{.Name}} {{.Image}}' \
-            | awk -v image="$IMAGE_NAME:" '$2 ~ "^" image && $1 ~ /_web$/ { sub(/_web$/, "", $1); print $1; exit }')"
-          : "${app_name:?Bunkhouse web service is not present in Swarm}"
-
-          echo "Docker usage before recovery:"
-          docker system df
-          docker container prune --force --filter until=24h
-          docker image prune --all --force --filter until=24h
-          docker builder prune --all --force --filter until=24h
-          echo "Docker usage after recovery:"
-          docker system df
-
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          for unit in web worker voice-agent; do
-            docker service update --detach=true --with-registry-auth \
-              --image "${IMAGE_NAME}:${RECOVERY_TAG}" "${app_name}_${unit}"
-          done
-
-          services_are_live() {
-            local unit service desired running image
-            for unit in web worker voice-agent; do
-              service="${app_name}_${unit}"
-              image="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service" 2>/dev/null)" || return 1
-              [ "${image%%@*}" = "${IMAGE_NAME}:${RECOVERY_TAG}" ] || return 1
-              desired="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$service" 2>/dev/null)" || return 1
-              running="$(docker service ps --filter desired-state=running --format '{{.CurrentState}}' "$service" 2>/dev/null \
-                | grep -c '^Running' || true)"
-              [ "$running" -ge "$desired" ] || return 1
-            done
-          }
-
-          for _ in $(seq 1 120); do
-            if services_are_live; then
-              code="$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_URL%/}/login" || true)"
-              if [ "$code" = "200" ]; then
-                echo "Bunkhouse application services and public login are healthy on ${RECOVERY_TAG}."
-                exit 0
-              fi
-            fi
-            sleep 5
-          done
-          echo "::error::Bunkhouse did not recover on ${RECOVERY_TAG}."
-          exit 1
+          flux push artifact "oci://$IMAGE_NAME-deploy:$VERSION" --path=deploy/k8s \
+            --source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --revision="$GITHUB_REF_NAME@sha1:$GITHUB_SHA"

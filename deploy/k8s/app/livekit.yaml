@@ -1,0 +1,65 @@
+# Voice and video. The operator gives "livekit-media" its own LAN address and puts that address in the
+# configuration as rtc.node_ip (see README).
+# The media server.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: livekit, labels: {app: livekit}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: livekit}}
+  template:
+    metadata: {labels: {app: livekit}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: livekit
+          image: livekit/livekit-server:latest@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
+          env: [{name: LIVEKIT_CONFIG, valueFrom: {secretKeyRef: {name: bunkhouse-media, key: LIVEKIT_CONFIG}}}]
+          ports: [{name: http, containerPort: 7880}, {name: rtc-tcp, containerPort: 7881}, {name: rtc-udp, containerPort: 7882, protocol: UDP}, {name: turn, containerPort: 443}]
+          readinessProbe: {httpGet: {path: /, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /, port: http}, periodSeconds: 20, failureThreshold: 5}
+          resources: {requests: {cpu: 200m, memory: 256Mi}, limits: {memory: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: livekit}
+spec: {selector: {app: livekit}, ports: [{name: http, port: 7880, targetPort: http}]}
+---
+# Media goes straight to the pod: keep the callers' own addresses.
+apiVersion: v1
+kind: Service
+metadata: {name: livekit-media}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: {app: livekit}
+  ports:
+    - {name: rtc-tcp, port: 7881, targetPort: rtc-tcp}
+    - {name: rtc-udp, port: 7882, targetPort: rtc-udp, protocol: UDP}
+    - {name: turn, port: 5349, targetPort: turn}  # plain: the ingress ends the TLS of the TURN name
+---
+# Records calls. It runs a browser, whose sandbox needs SYS_ADMIN.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: livekit-egress, labels: {app: livekit-egress}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: livekit-egress}}
+  template:
+    metadata: {labels: {app: livekit-egress}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 900
+      containers:
+        - name: livekit-egress
+          image: livekit/egress:latest@sha256:ac244a40268ce1dd1510fbff6eb529609ec68aceff1602343f79be8ca08c355b
+          env: [{name: EGRESS_CONFIG_BODY, valueFrom: {secretKeyRef: {name: bunkhouse-media, key: EGRESS_CONFIG_BODY}}}]
+          securityContext: {capabilities: {add: [SYS_ADMIN]}}
+          volumeMounts: [{name: shm, mountPath: /dev/shm}]
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 4Gi}}
+      volumes: [{name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}]

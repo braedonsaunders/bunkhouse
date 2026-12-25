@@ -1,0 +1,40 @@
+# Pages, API and chat. Any copy can answer any request. The migrate Job has already run.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, labels: {app: web}}
+spec:
+  replicas: 2
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 345
+      # Over physical machines first, then over nodes.
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: web}}}
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: web}}}
+      containers:
+        - name: web
+          image: bunkhouse
+          workingDir: /app/apps/web
+          command: [node_modules/.bin/next, start, -p, "3000", -H, 0.0.0.0]
+          envFrom: [{configMapRef: {name: bunkhouse}}, {configMapRef: {name: bunkhouse-release}}, {secretRef: {name: bunkhouse}}]
+          ports: [{name: http, containerPort: 3000}]
+          lifecycle: {preStop: {sleep: {seconds: 10}}}
+          startupProbe: {httpGet: {path: /login, port: http}, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 90}
+          readinessProbe: {httpGet: {path: /login, port: http}, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2}
+          livenessProbe: {tcpSocket: {port: http}, periodSeconds: 20, timeoutSeconds: 5, failureThreshold: 5}
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {app: web}, ports: [{name: http, port: 80, targetPort: http}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: web}
+spec: {maxUnavailable: 1, selector: {matchLabels: {app: web}}}

@@ -1,0 +1,6 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [web.yaml, worker.yaml, voice.yaml, remote.yaml, livekit.yaml, desks.yaml]
+components: [../images]
+configMapGenerator:
+  - {name: bunkhouse-release, literals: [BUNKHOUSE_REVISION=unreleased]}  # set by the release workflow

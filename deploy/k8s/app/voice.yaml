@@ -1,0 +1,20 @@
+# Joins calls through LiveKit. A call in progress may finish before an update replaces it.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: voice-agent, labels: {app: voice-agent}}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: voice-agent}}
+  template:
+    metadata: {labels: {app: voice-agent}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 900
+      containers:
+        - name: voice-agent
+          image: bunkhouse
+          command: [sh, -c, "NODE_OPTIONS=--conditions=react-server exec apps/web/node_modules/.bin/tsx apps/web/scripts/voice-agent.mts start"]
+          envFrom: [{configMapRef: {name: bunkhouse}}, {configMapRef: {name: bunkhouse-release}}, {secretRef: {name: bunkhouse}}]
+          resources: {requests: {cpu: 200m, memory: 768Mi}, limits: {memory: 3Gi}}

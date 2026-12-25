@@ -23,7 +23,7 @@ test('release images cover both server architectures with supply-chain evidence'
 
 test('host validation names Windows, macOS, and Linux explicitly', async () => {
   const workflow = await readRepo('.github/workflows/cross-platform.yml')
-  for (const host of ['ubuntu-latest', 'macos-14', 'windows-latest']) assert.match(workflow, new RegExp(host))
+  for (const host of ['ubuntu-latest', 'macos-15', 'windows-latest']) assert.match(workflow, new RegExp(host))
 })
 
 test('AppKit dependencies resolve from the public registry', async () => {
@@ -84,9 +84,10 @@ test('the desk runner is a CI artifact, not something built on its own host', as
     'no separate package, which would need a manual visibility change',
   )
 
-  // And the gap that remains must stay loud rather than passing quietly.
-  assert.match(deploy, /Desk runner is drifting/)
-  assert.match(deploy, /docs\/desk-runner-deployment\.md/, 'pointing at how to close it')
+  // And the release carries both, so one can never move without the other.
+  const images = await readRepo('deploy/k8s/images/kustomization.yaml')
+  assert.match(images, new RegExp(`name: bunkhouse, newName: ${pkg}, newTag: latest}`))
+  assert.match(images, new RegExp(`name: bunkhouse-desk, newName: ${pkg}, newTag: latest${suffix}}`))
 })
 
 type ComposeService = {
@@ -127,62 +128,54 @@ test('the egress proxy is kept in the desk runner\'s current network namespace',
   for (const name of watched) assert.ok(services[name], `the keeper watches ${name}, a service in this file`)
 })
 
-test('the deploy waits for Dokploy before racing it', async () => {
+test('a release needs no access to the company network and pins what it ships', async () => {
   const deploy = await readRepo('.github/workflows/deploy.yml')
-
-  // The compose-scoped fallback updates the swarm services directly, so running
-  // it while Dokploy is still deploying the same stack means two deployments
-  // competing. That happened: the step bailed after 60s, Dokploy finished on its
-  // own at 4m49s, both succeeded, and the step still reported failure — a red
-  // pipeline over a green deployment, which is the outcome most likely to get a
-  // real failure ignored.
-  const bail = Number(/\[ "\$latest" = "queued" \] && \[ "\$i" -ge (\d+) \]/.exec(deploy)?.[1])
-  assert.ok(Number.isFinite(bail), 'the queued bail-out states its threshold')
-
-  // The loop sleeps ten seconds per turn, so the threshold is in units of that.
-  const sleepSeconds = Number(/for i in \$\(seq 1 (\d+)\); do\n\s*sleep (\d+)/.exec(deploy)?.[2] ?? 10)
-  const patienceSeconds = bail * sleepSeconds
-  assert.ok(
-    patienceSeconds >= 300,
-    `a ${patienceSeconds}s wait is shorter than Dokploy's observed start latency; the fallback would race it`,
-  )
-
-  // And it must still be inside the loop's own budget, or the fallback is dead
-  // code and a genuinely stuck queue never gets one.
-  const iterations = Number(/for i in \$\(seq 1 (\d+)\); do/.exec(deploy)?.[1])
-  assert.ok(Number.isFinite(iterations) && bail < iterations, 'the fallback is still reachable')
+  const release = deploy.slice(deploy.indexOf('\n  release:'))
+  assert.doesNotMatch(deploy, /self-hosted|DOKPLOY|secrets\.(?!GITHUB_TOKEN)/, 'the cluster pulls; nothing reaches into it')
+  assert.match(release, /needs\.build\.result == 'success'/, 'only a built image can be released')
+  assert.match(release, /an image is not pinned/, 'a release never ships a moving tag')
+  assert.match(release, /refs\/heads\/main' && '-branch'/, 'a branch build is a pre-release that production ignores')
+  assert.match(release, /flux push artifact "oci:\/\/\$IMAGE_NAME-deploy:\$VERSION"/)
 })
 
-test('health diagnostics survive a Dokploy control-plane outage', async () => {
-  const deploy = await readRepo('.github/workflows/deploy.yml')
-  const fallback = 'Dokploy API unavailable; deriving the service from Swarm.'
-  assert.equal(
-    deploy.split(fallback).length - 1,
-    2,
-    'both the media health gate and diagnostic job derive the app from Swarm when the control API is unavailable',
-  )
-  assert.match(deploy, /docker service ls --format '\{\{\.Name\}\} \{\{\.Image\}\}'/)
-  assert.match(deploy, /Bunkhouse web service is not present in Swarm/)
+type Container = { name: string; command?: string[]; env: { name: string }[]; securityContext?: unknown }
+type Manifest = {
+  kind: string
+  spec: {
+    strategy: { type?: string; rollingUpdate: { maxUnavailable: number } }
+    template: { spec: { terminationGracePeriodSeconds: number; containers: Container[] } }
+  }
+}
+const manifests = async (file: string) =>
+  (await readRepo(`deploy/k8s/${file}`)).split(/^---$/m).map((part) => parse(part) as Manifest)
+
+test('the database migrates in its own step, never from an app copy', async () => {
+  const job = (await manifests('migrate/job.yaml'))[0]!
+  assert.equal(job.kind, 'Job')
+  assert.match(JSON.stringify(job.spec), /scripts\/migrate\.mts/)
+  const web = (await manifests('app/web.yaml')).find((m) => m.kind === 'Deployment')!
+  const container = web.spec.template.spec.containers[0]!
+  // The image's own CMD migrates first. Two web copies would race it.
+  assert.ok(container.command, 'web overrides the image command')
+  assert.doesNotMatch(JSON.stringify(container.command), /migrate/)
+  assert.equal(web.spec.strategy.rollingUpdate.maxUnavailable, 0)
 })
 
-test('manual Swarm recovery is bounded and proves the restored service', async () => {
-  const deploy = await readRepo('.github/workflows/deploy.yml')
-  const ordinaryDeploy = deploy.slice(
-    deploy.indexOf('\n  deploy:'),
-    deploy.indexOf('\n  diagnose:'),
-  )
-  const recovery = deploy.slice(deploy.indexOf('\n  recover:'))
-  assert.match(
-    ordinaryDeploy,
-    /inputs\.recoverSwarm != true/,
-    'a recovery dispatch must not continue into the ordinary Dokploy deployment',
-  )
-  assert.match(recovery, /inputs\.recoverSwarm == true && inputs\.imageTag != ''/)
-  assert.match(recovery, /\^\[0-9a-f\]\{40\}\$/, 'only an immutable commit image may be restored')
-  assert.match(recovery, /docker container prune --force --filter until=24h/)
-  assert.match(recovery, /docker image prune --all --force --filter until=24h/)
-  assert.match(recovery, /docker builder prune --all --force --filter until=24h/)
-  assert.doesNotMatch(recovery, /docker volume prune/, 'recovery never touches durable volumes')
-  assert.match(recovery, /services_are_live/)
-  assert.match(recovery, /\[ "\$code" = "200" \]/, 'success requires the public login route')
+test('the worker may finish its runs before an update ends it', async () => {
+  const worker = (await manifests('app/worker.yaml')).find((m) => m.kind === 'Deployment')!
+  const source = await readRepo('apps/web/scripts/worker.mts')
+  const budget = Number(/DRAIN_BUDGET_MS\s*=\s*([\d_]+)/.exec(source)?.[1]?.replaceAll('_', ''))
+  assert.ok(budget > 0, 'the worker states its drain budget')
+  assert.ok(worker.spec.template.spec.terminationGracePeriodSeconds * 1000 >= budget + 20_000)
+})
+
+test('desks get two devices and one capability, and share a network with their proxy', async () => {
+  const desks = (await manifests('app/desks.yaml')).find((m) => m.kind === 'Deployment')!
+  const [runner, proxy] = desks.spec.template.spec.containers as [Container, Container]
+  assert.equal(runner.name, 'runner')
+  assert.equal(proxy.name, 'egress-proxy', 'one pod is one network, so guest traffic always finds the proxy')
+  assert.deepEqual(runner.securityContext, { capabilities: { add: ['NET_ADMIN'] } }, 'never privileged')
+  assert.equal(desks.spec.strategy.type, 'Recreate', 'two runners must never share the disks')
+  const names = runner.env.map((entry) => entry.name).join(' ')
+  assert.doesNotMatch(names, /DB_URL|REDIS|STORAGE|APPKIT_SECRET/, 'the runner holds nothing worth taking')
 })

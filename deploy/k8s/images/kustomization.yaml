@@ -1,0 +1,7 @@
+# The only place the app version is set. The release workflow writes the tags and digests.
+# The desk image has the hypervisor in it; it is always from the same commit as the app.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+images:
+  - {name: bunkhouse, newName: ghcr.io/braedonsaunders/bunkhouse, newTag: latest}
+  - {name: bunkhouse-desk, newName: ghcr.io/braedonsaunders/bunkhouse, newTag: latest-desk}
