@@ -8,9 +8,20 @@ import {
   listMcpIntegrations,
   recordMcpHealth,
   saveMcpIntegrations,
+  updateMcpIntegrations,
 } from '../../lib/mcp-integrations'
 import { probeSystem } from '../../lib/mcp-health'
 import { beginMcpOauth, forgetMintedTokens, verifyM2mGrant } from '../../lib/mcp-oauth'
+import {
+  auditNetsuiteRemoval,
+  connectNetsuite,
+  forgetNetsuiteCredential,
+  prepareNetsuiteSetup,
+  renewNetsuiteCertificate,
+  updateNetsuiteConnection,
+  type NetsuiteConnected,
+  type NetsuiteSetupView,
+} from '../../lib/netsuite-connection'
 import { requireTenantPermission, resolveTenantId as resolveTenant } from '../../lib/tenant'
 const resolveTenantId = () => resolveTenant('resources.manage')
 import { parseAssignment } from '../../lib/assignment'
@@ -98,6 +109,7 @@ export async function saveMcpIntegrationAction(input: {
   const tenantId = await resolveTenantId()
   const app = db()
   await app.withTenant(tenantId, async () => {
+    await forgetNetsuiteCredential(tenantId, slug)
     const all = await listMcpIntegrations(tenantId)
     const previous = all.find((entry) => entry.slug === slug)
     const entries = all.filter((entry) => entry.slug !== slug)
@@ -259,6 +271,7 @@ export async function saveMcpM2mAction(input: {
   }
 
   await app.withTenant(tenantId, async () => {
+    await forgetNetsuiteCredential(tenantId, slug)
     const entries = (await listMcpIntegrations(tenantId)).filter((entry) => entry.slug !== slug)
     entries.push({
       slug,
@@ -276,6 +289,104 @@ export async function saveMcpM2mAction(input: {
   forgetMintedTokens(tenantId, slug)
   revalidatePath('/resources')
   return { ok: true, toolCount }
+}
+
+const NETSUITE_SLUG = /^[a-z0-9][a-z0-9_]{0,31}$/
+
+/**
+ * The certificate to upload for a NetSuite connection being set up. The app
+ * makes the key pair; only the certificate ever leaves this function.
+ */
+export async function prepareNetsuiteSetupAction(input: {
+  slug: string
+  /** Throw away the certificate already on screen and make another. */
+  fresh?: boolean
+}): Promise<{ ok: true; setup: NetsuiteSetupView } | { ok: false; message: string }> {
+  const { tenantId } = await requireTenantPermission('resources.manage')
+  if (!NETSUITE_SLUG.test(input.slug)) return { ok: false, message: 'Use lowercase letters, numbers and underscores for the slug.' }
+  try {
+    return { ok: true, setup: await prepareNetsuiteSetup(tenantId, input.slug, input.fresh === true) }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Prove a NetSuite connection end to end and save it. Nothing is stored if any part of it fails. */
+export async function connectNetsuiteAction(input: {
+  slug: string
+  label: string
+  category: string
+  accountId: string
+  clientId: string
+  certificateId: string
+}): Promise<{ ok: true; connected: NetsuiteConnected } | { ok: false; message: string }> {
+  const access = await requireTenantPermission('resources.manage')
+  if (!NETSUITE_SLUG.test(input.slug)) return { ok: false, message: 'Use lowercase letters, numbers and underscores for the slug.' }
+  if (!input.label.trim()) return { ok: false, message: 'Give the connection a name.' }
+  if (!ACTION_CATEGORIES.includes(input.category)) return { ok: false, message: 'Pick the action category it is governed under.' }
+  if (!input.accountId.trim()) return { ok: false, message: 'Enter your NetSuite account ID.' }
+  if (!input.clientId.trim()) return { ok: false, message: 'Enter the Client ID from the integration record.' }
+  try {
+    const connected = await connectNetsuite({
+      tenantId: access.tenantId,
+      actorUserId: access.user.id,
+      slug: input.slug,
+      label: input.label.trim(),
+      category: input.category,
+      accountId: input.accountId,
+      clientId: input.clientId,
+      certificateId: input.certificateId,
+    })
+    // The connection may have replaced one that held a token of another kind.
+    forgetMintedTokens(access.tenantId, input.slug)
+    revalidatePath('/resources')
+    return { ok: true, connected }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Rename a NetSuite connection or change its action category. */
+export async function updateNetsuiteConnectionAction(input: {
+  slug: string
+  label: string
+  category: string
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  const access = await requireTenantPermission('resources.manage')
+  if (!input.label.trim()) return { ok: false, message: 'Give the connection a name.' }
+  if (!ACTION_CATEGORIES.includes(input.category)) return { ok: false, message: 'Pick the action category it is governed under.' }
+  try {
+    await updateNetsuiteConnection({
+      tenantId: access.tenantId,
+      actorUserId: access.user.id,
+      slug: input.slug,
+      label: input.label.trim(),
+      category: input.category,
+    })
+    revalidatePath('/resources')
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Renew the certificate now instead of when it falls due. Also the way to see for certain that it can. */
+export async function renewNetsuiteCertificateAction(
+  slug: string,
+): Promise<{ ok: true; validUntil: number } | { ok: false; message: string }> {
+  const access = await requireTenantPermission('resources.manage')
+  const renewal = await renewNetsuiteCertificate(access.tenantId, slug, { force: true, actorUserId: access.user.id })
+  revalidatePath('/resources')
+  switch (renewal.outcome) {
+    case 'renewed':
+      return { ok: true, validUntil: renewal.validUntil }
+    case 'failed':
+      return { ok: false, message: renewal.problem }
+    case 'underway':
+      return { ok: false, message: 'The certificate is already being renewed. Look again in a minute.' }
+    default:
+      return { ok: false, message: 'This connection changed while its certificate was being renewed. Reload the page.' }
+  }
 }
 
 export type SystemTool = { name: string; description: string }
@@ -329,12 +440,15 @@ export async function setSystemAssignmentAction(formData: FormData): Promise<voi
 
 export async function removeMcpIntegrationAction(formData: FormData): Promise<void> {
   const slug = String(formData.get('slug') ?? '')
-  const tenantId = await resolveTenantId()
+  const access = await requireTenantPermission('resources.manage')
+  const tenantId = access.tenantId
   const app = db()
   await app.withTenant(tenantId, async () => {
-    const entries = (await listMcpIntegrations(tenantId)).filter((entry) => entry.slug !== slug)
-    await saveMcpIntegrations(tenantId, entries)
+    await forgetNetsuiteCredential(tenantId, slug)
+    const removed = (await listMcpIntegrations(tenantId)).find((entry) => entry.slug === slug)
+    await updateMcpIntegrations(tenantId, (entries) => entries.filter((entry) => entry.slug !== slug))
     await forgetMcpHealth(tenantId, slug)
+    if (removed?.netsuite) await auditNetsuiteRemoval(tenantId, removed, access.user.id)
   })
   forgetMintedTokens(tenantId, slug)
   revalidatePath('/resources')

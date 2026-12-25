@@ -95,13 +95,15 @@ assert.ok(MAX_TOKEN_AGE_MS <= 24 * 60 * 60_000, 'with at least six days of margi
   // the xact lock hold across the token request rather than for one statement.
   const oauth = readFileSync(new URL('../src/lib/mcp-oauth.ts', import.meta.url), 'utf8')
   const refresh = oauth.slice(oauth.indexOf('async function refreshSharedTokens'))
-  assert.match(refresh, /pg_advisory_xact_lock/, 'the mint is serialized across processes')
+  assert.match(refresh, /lockConnectionCredential\(/, 'the mint is serialized across processes')
   assert.match(refresh, /withTenant\(/, 'inside a transaction, or the lock is released immediately')
   assert.ok(
-    refresh.indexOf('pg_advisory_xact_lock') < refresh.indexOf('refreshTokens('),
+    refresh.indexOf('lockConnectionCredential(') < refresh.indexOf('refreshTokens('),
     'the lock is taken before the token request, not after it',
   )
-  assert.match(refresh, /saveMcpIntegrations\(/, 'and the rotated token is persisted')
+  assert.match(refresh, /updateMcpIntegrations\(/, 'and the rotated token is persisted onto the list as it stands')
+  const store = readFileSync(new URL('../src/lib/mcp-integrations.ts', import.meta.url), 'utf8')
+  assert.match(store.slice(store.indexOf('async function lockConnectionCredential')), /pg_advisory_xact_lock/, 'the lock is the database’s, not this process’s')
 }
 
 console.log('mcp tokens: an unspent refresh token is an expiring one — renewal is driven by age, not only expiry')

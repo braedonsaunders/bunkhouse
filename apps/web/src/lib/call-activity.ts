@@ -74,7 +74,7 @@ function describeIntegrationTool(toolName: string, args: Record<string, unknown>
   const operation = rest.join('_').toLowerCase()
   const verb = /send|email|message|notify/.test(operation)
     ? `Sending through ${integration}`
-    : /create|add|update|edit|write|delete|remove/.test(operation)
+    : /create|add|update|edit|write|delete|remove|transform/.test(operation)
       ? `Updating ${integration}`
       : `Checking ${integration}`
   const detail = quote(args.description)

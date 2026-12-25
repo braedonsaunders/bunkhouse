@@ -42,6 +42,27 @@ export {
   type HttpSystemTransport,
 } from './http-system'
 export { isNetsuiteMcp, shimNetsuiteTools } from './netsuite-shim'
+export {
+  createNetsuiteClient,
+  inspectNetsuite,
+  listNetsuiteCertificates,
+  mintNetsuiteToken,
+  netsuiteAbilities,
+  netsuiteAccount,
+  NetsuiteError,
+  netsuiteTokenEndpoint,
+  pingNetsuite,
+  revokeNetsuiteCertificate,
+  uploadNetsuiteCertificate,
+  type NetsuiteAccount,
+  type NetsuiteCertificateRecord,
+  type NetsuiteClient,
+  type NetsuiteErrorKind,
+  type NetsuiteReach,
+  type NetsuiteRequest,
+  type NetsuiteResponse,
+  type NetsuiteTransport,
+} from './netsuite-rest'
 export { loadSkillAbility, renderSkillIndex, type BoundSkill } from './skills'
 export {
   REDACTED_SECRET,

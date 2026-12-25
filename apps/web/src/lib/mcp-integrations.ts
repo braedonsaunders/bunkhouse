@@ -35,6 +35,39 @@ export async function saveMcpIntegrations(tenantId: string, entries: McpIntegrat
     })
 }
 
+/**
+ * Change the list from what it says at the moment of writing.
+ *
+ * The list is one row, so saving a copy read earlier undoes whatever anyone
+ * else saved in between — and a sign-in being renewed holds its copy across a
+ * request to the provider. The row is locked and read again here instead. Call
+ * inside `withTenant`, which is what holds the lock until the write commits.
+ */
+export async function updateMcpIntegrations(
+  tenantId: string,
+  change: (entries: McpIntegrationEntry[]) => McpIntegrationEntry[],
+): Promise<void> {
+  const app = db()
+  const [row] = await app.db
+    .select({ value: tenantSettings.value })
+    .from(tenantSettings)
+    .where(and(eq(tenantSettings.tenantId, tenantId), eq(tenantSettings.key, MCP_INTEGRATIONS_KEY)))
+    .for('update')
+  await saveMcpIntegrations(tenantId, change((row?.value as McpIntegrationEntry[] | undefined) ?? []))
+}
+
+/**
+ * Advisory-lock namespace for connection credentials. Paired with a hash of the
+ * connection's key so two features cannot collide on the same lock id.
+ */
+const CREDENTIAL_LOCK_NAMESPACE = 0x6d63
+
+/** Hold one connection's credential until the surrounding `withTenant` ends, across every copy of the app. */
+export async function lockConnectionCredential(tenantId: string, slug: string): Promise<void> {
+  const key = `${tenantId}:${slug}`
+  await db().db.execute(sql`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_NAMESPACE}, hashtext(${key}))`)
+}
+
 export type McpHealthBySlug = Record<string, McpSystemHealth>
 
 export async function readMcpHealth(tenantId: string): Promise<McpHealthBySlug> {

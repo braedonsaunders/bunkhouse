@@ -18,6 +18,7 @@ import { findColleague, postToColleague } from './colleague-post'
 import { loadInternalAddressTest, type InternalAddressTest } from './internal-addresses'
 import { listMcpIntegrations } from './mcp-integrations'
 import { mcpM2mHeaders, mcpOauthHeaders } from './mcp-oauth'
+import { connectNetsuiteAbilities } from './netsuite-connection'
 import { authoredSystemAbilities, listAuthoredSystems, proposeAuthoredSystem } from './authored-systems'
 import { requestSystemCredential } from './system-credential-requests'
 import { sendNewMail } from './mailbox'
@@ -1356,6 +1357,13 @@ export async function connectIntegrationAbilities(
   const closers: (() => Promise<void>)[] = []
   for (const entry of entries) {
     try {
+      // Built in rather than reached over MCP: the same tools, called directly.
+      if (entry.netsuite) {
+        const connected = await connectNetsuiteAbilities(tenantId, entry)
+        abilities.push(...connected.abilities)
+        secrets.push(connected.authorization, connected.authorization.replace(/^\S+\s+/, ''))
+        continue
+      }
       const headers = await resolveIntegrationHeaders(tenantId, entry)
       for (const value of Object.values(headers ?? {})) {
         if (!value.trim()) continue

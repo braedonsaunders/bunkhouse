@@ -4,7 +4,9 @@
  * the same connect-a-server drawer used for custom servers — one code path
  * saves everything, and every connection is probed before it is kept.
  *
- * Three kinds of availability:
+ * Four kinds of availability:
+ *  - 'built_in'  — Bunkhouse connects to the vendor's own API itself, with a
+ *                  setup screen of its own.
  *  - 'hosted'    — the vendor runs a remote MCP server at a stable URL.
  *  - 'self_host' — the vendor ships an official server you run yourself.
  *  - 'gateway'   — no official server; connect through an MCP gateway
@@ -18,7 +20,7 @@
  * harmless — the connection test catches it — but keep this list honest.
  */
 
-export type LibraryAvailability = 'hosted' | 'self_host' | 'gateway'
+export type LibraryAvailability = 'built_in' | 'hosted' | 'self_host' | 'gateway'
 
 export type IntegrationLibraryEntry = {
   /** Prefills the connection slug; tool names are namespaced under it. */
@@ -87,14 +89,25 @@ export const INTEGRATION_LIBRARY: IntegrationLibraryEntry[] = [
   {
     slug: 'netsuite',
     label: 'NetSuite',
-    description: 'Records, transactions, and saved searches in Oracle NetSuite.',
+    description:
+      'Records, transactions, SuiteQL and saved searches in Oracle NetSuite. The connection that lasts: it signs in with a certificate that Bunkhouse makes and renews, so nobody has to sign in again.',
+    group: 'Accounting & ERP',
+    availability: 'built_in',
+    auth: 'm2m',
+    defaultCategory: 'money_adjacent',
+  },
+  {
+    slug: 'netsuite_ai',
+    label: 'NetSuite AI Connector',
+    description:
+      'Oracle’s own connector. It adds NetSuite’s financial report runner, but a person has to sign in again at least every 30 days. For work agents do every day, use NetSuite above.',
     group: 'Accounting & ERP',
     availability: 'hosted',
     auth: 'oauth',
     urlHint:
-      'NetSuite’s endpoint is per-account, from the AI Connector Service. Install the MCP Standard Tools SuiteApp, enable OAuth 2.0, then paste your account’s URL.',
+      'The address is particular to your account. Install the MCP Standard Tools SuiteApp, turn on OAuth 2.0, then paste https://<account ID>.suitetalk.api.netsuite.com/services/mcp/v1/suiteapp/com.netsuite.mcpstandardtools.',
     authHint:
-      'Sign-in is the only option here: the AI Connector Service scope does not accept the client-credentials flow, and NetSuite refuses an integration record that asks for both. Under Setup → Integration → Manage Integrations, create an integration with Authorization Code Grant, Public Client, and the AI Connector Service scope — and clear Token-Based Authentication, User Credentials, and Client Credentials (Machine to Machine), all of which that scope requires empty. Put the redirect URI shown below in the OAuth 2.0 section’s own Redirect URI field, character for character. Copy the Client ID shown on save; NetSuite displays it once. Then sign in as a custom role holding both MCP Server Connection and Log in using OAuth 2.0 Access Tokens — Administrator is blocked from the AI Connector outright, so a custom role is required, which is the right shape anyway since it scopes exactly what the agent may reach.',
+      'This sign-in does not last. NetSuite ends it after the integration record’s Maximum Time for Token Rotation — 168 hours unless changed, and never more than 720 — and then a person has to sign in again. NetSuite does not accept a certificate for this connector. Under Setup → Integration → Manage Integrations, create an integration with Authorization Code Grant, Public Client, and the NetSuite AI Connector Service scope, set Refresh Token Validity and Maximum Time for Token Rotation to 720, and clear Token-Based Authentication, Client Credentials (Machine to Machine) Grant, and every other scope. Put the redirect URI shown below in the Redirect URI field, character for character. Copy the Client ID shown on save; NetSuite displays it once. Then sign in with a custom role holding both MCP Server Connection and Log in using OAuth 2.0 Access Tokens — Administrator is not allowed.',
     defaultCategory: 'money_adjacent',
   },
   {
@@ -632,6 +645,7 @@ export const INTEGRATION_LIBRARY: IntegrationLibraryEntry[] = [
 ]
 
 export const AVAILABILITY_LABELS: Record<LibraryAvailability, string> = {
+  built_in: 'Built in',
   hosted: 'Vendor hosted',
   self_host: 'Self-hosted',
   gateway: 'Via gateway',
