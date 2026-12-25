@@ -23,7 +23,7 @@ test('release images cover both server architectures with supply-chain evidence'
 
 test('host validation names Windows, macOS, and Linux explicitly', async () => {
   const workflow = await readRepo('.github/workflows/cross-platform.yml')
-  for (const host of ['ubuntu-latest', 'macos-14', 'windows-latest']) assert.match(workflow, new RegExp(host))
+  for (const host of ['ubuntu-latest', 'macos-15', 'windows-latest']) assert.match(workflow, new RegExp(host))
 })
 
 test('AppKit dependencies resolve from the public registry', async () => {
