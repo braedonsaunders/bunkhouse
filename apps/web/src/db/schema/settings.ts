@@ -91,6 +91,12 @@ export type McpIntegrationEntry = {
   oauth?: McpOauthGrant
   /** Present when the connection authenticates as itself, with a certificate. */
   m2m?: McpM2mGrant
+  /**
+   * Present when this is the built-in NetSuite connection: REST Web Services,
+   * signed in with a certificate this app issues and renews. Only what
+   * identifies the account is here; the credential has a row of its own.
+   */
+  netsuite?: { accountId: string; clientId: string }
   /** Action category the autonomy dial governs this integration under. */
   category: string
   /**
@@ -143,6 +149,69 @@ export type McpM2mGrant = {
 
 export const MCP_INTEGRATIONS_KEY = 'integrations.mcp'
 
+/** One certificate and the private key that goes with it. */
+export type NetsuiteCertificate = {
+  /** NetSuite's name for it; the assertion's `kid`. */
+  certificateId: string
+  /** Sealed PKCS#8 PEM. NetSuite only ever holds the certificate. */
+  sealedPrivateKey: SealedSecret
+  /** The public half, exactly as it is uploaded. Not a secret. */
+  certificatePem: string
+  /** Epoch milliseconds. */
+  validUntil: number
+}
+
+/**
+ * settings key: 'integrations.netsuite:<slug>' — how one NetSuite connection
+ * signs in, and where its certificate is in its life.
+ *
+ * A row to itself, for the reason health has one: the list of connections is
+ * rewritten whole by whoever changes any of them, and a private key that
+ * NetSuite has just been told to expect cannot be recovered if a write to some
+ * other connection lands on top of it.
+ */
+export type NetsuiteCredential = {
+  accountId: string
+  clientId: string
+  current: NetsuiteCertificate
+  /** The NetSuite user and role the certificate belongs to, once NetSuite has said. */
+  signsInAs?: { entityId: string; entityName: string; roleId: string; roleName: string }
+  /**
+   * A replacement being put in place. Written BEFORE it is sent to NetSuite, so
+   * a process that dies in between leaves a certificate that can still be used
+   * rather than one nobody holds the key to.
+   */
+  pending?: NetsuiteCertificate & {
+    /** Which attempt owns it; only that attempt may finish it. */
+    claim: string
+    /** Epoch milliseconds after which another process may take over. */
+    leaseUntil: number
+  }
+  /** The certificate that was replaced, withdrawn once nothing can still be using it. */
+  retiring?: { certificateId: string; after: number }
+  /** Whether the connection can replace its own certificate, as last established. */
+  renewal: {
+    status: 'ready' | 'unavailable' | 'failed'
+    checkedAt: number
+    /** Epoch milliseconds of the last attempt to replace the certificate. */
+    attemptedAt?: number
+    renewedAt?: number
+    /** What is in the way, in words an operator can act on. */
+    problem?: string
+  }
+}
+
+export const netsuiteCredentialKey = (slug: string) => `integrations.netsuite:${slug}`
+
+/**
+ * settings key: 'integrations.netsuite.setup:<slug>' — a certificate made for a
+ * connection that is not finished yet. Kept so the operator can leave for
+ * NetSuite, close the window, and come back to the certificate they uploaded.
+ */
+export type NetsuiteSetup = NetsuiteCertificate & { createdAt: number }
+
+export const netsuiteSetupKey = (slug: string) => `integrations.netsuite.setup:${slug}`
+
 /** settings key: 'integrations.mcp.health' — whether each connected system was
  *  answering when it was last asked, keyed by slug.
  *
@@ -159,6 +228,8 @@ export type McpSystemHealth = {
   toolCount?: number
   /** Why the last check failed, in the provider's own words. */
   error?: string
+  /** Works today, but will stop unless someone acts; says what and by when. */
+  warning?: string
 }
 
 export const MCP_HEALTH_KEY = 'integrations.mcp.health'

@@ -8,6 +8,7 @@ import { describeAssignment } from '../../lib/assignment'
 import { roleOptions as listRoleOptions } from '../../lib/roles'
 import { listMcpIntegrations, readMcpHealth } from '../../lib/mcp-integrations'
 import { mcpOauthRedirectUri } from '../../lib/mcp-oauth'
+import { readNetsuiteConnectionViews } from '../../lib/netsuite-connection'
 import { listCurrentRevisions, listSkillFiles, listSkills } from '../../lib/skills'
 import { deskSupported } from '../../lib/desk'
 import { ResourcesView } from '../../components/resources-view'
@@ -137,6 +138,11 @@ export default async function ResourcesPage({
     resolveDeskFeatures(tenantId),
   ])
 
+  const netsuiteViews = await readNetsuiteConnectionViews(
+    tenantId,
+    data.systems.flatMap((entry) => (entry.netsuite ? [entry.slug] : [])),
+  )
+
   const agentNames = new Map(data.agents.map((h) => [h.id, h.name]))
   // Every role an assignment can name — the builtin packs and the roles this
   // company built. A custom role that could not be picked here was a role
@@ -243,6 +249,7 @@ export default async function ResourcesPage({
           hasHeaders: Boolean(entry.sealedHeaders),
           isOauth: Boolean(entry.oauth),
           isM2m: Boolean(entry.m2m),
+          ...(netsuiteViews.has(entry.slug) ? { netsuite: netsuiteViews.get(entry.slug)! } : {}),
           // Never the key itself — only what the operator has to recognise the
           // connection by, so reconnecting does not mean re-entering all of it.
           ...(entry.m2m?.clientId ?? entry.oauth?.clientId

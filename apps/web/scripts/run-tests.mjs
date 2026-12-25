@@ -16,6 +16,7 @@ const tests = [
   'tools',
   'mailbox',
   'netsuite-shim',
+  'netsuite-rest',
   'http-system',
   'system-credentials',
   'internal-addresses',

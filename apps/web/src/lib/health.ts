@@ -3,6 +3,7 @@ import { and, desc, eq, gt, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import { ACP_PROTOCOL_VERSION, BUNKHOUSE_ACP_CAPABILITIES } from '@bunkhouse/acp'
 import { approvals, duties, mailboxAccounts, people, runs } from '../db/schema'
 import { db } from '../db/client'
+import { listMcpIntegrations, readMcpHealth } from './mcp-integrations'
 
 /**
  * What is actually broken right now.
@@ -286,6 +287,36 @@ async function checkScheduler(tenantId: string): Promise<HealthCheck> {
   }
 }
 
+/**
+ * Outside systems that have stopped answering, or that will. An agent works on
+ * without a system it cannot reach, so nothing else would say so.
+ */
+async function checkSystems(tenantId: string): Promise<HealthCheck> {
+  const app = db()
+  const [systems, health] = await app.withTenantContext(tenantId, async () => [
+    await listMcpIntegrations(tenantId),
+    await readMcpHealth(tenantId),
+  ] as const)
+  const base = { key: 'systems', label: 'Connected systems', href: '/resources?tab=systems' }
+  const failing = systems.filter((entry) => health[entry.slug]?.status === 'failed')
+  if (failing.length > 0) {
+    return {
+      ...base,
+      status: 'down',
+      detail: failing.map((entry) => `${entry.label}: ${firstWords(health[entry.slug]?.error ?? 'not answering', 240)}`).join(' · '),
+    }
+  }
+  const warned = systems.filter((entry) => health[entry.slug]?.warning)
+  if (warned.length > 0) {
+    return { ...base, status: 'warn', detail: warned.map((entry) => `${entry.label}: ${health[entry.slug]!.warning}`).join(' · ') }
+  }
+  return {
+    ...base,
+    status: 'ok',
+    detail: systems.length === 0 ? 'No systems connected.' : `${systems.length} connected and answering when last asked.`,
+  }
+}
+
 /** Every check, worst first, so the page opens on what matters. */
 export async function runHealthChecks(tenantId: string): Promise<HealthCheck[]> {
   const checks = await Promise.all([
@@ -297,6 +328,7 @@ export async function runHealthChecks(tenantId: string): Promise<HealthCheck[]> 
     checkScheduler(tenantId),
     checkStrandedRuns(tenantId),
     checkApprovalQueue(tenantId),
+    checkSystems(tenantId),
   ])
   const rank: Record<HealthStatus, number> = { down: 0, warn: 1, ok: 2 }
   return checks.sort((a, b) => rank[a.status] - rank[b.status])

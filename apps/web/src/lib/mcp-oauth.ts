@@ -1,6 +1,6 @@
 import 'server-only'
 import { createHash, randomBytes } from 'node:crypto'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { sealSecret, unsealSecret, type SealedSecret } from '@braedonsaunders/appkit-crypto'
 import {
   buildAuthorizationUrl,
@@ -23,7 +23,14 @@ import {
   type McpOauthPending,
 } from '../db/schema'
 import { db } from '../db/client'
-import { listMcpIntegrations, recordMcpHealth, saveMcpIntegrations } from './mcp-integrations'
+import {
+  listMcpIntegrations,
+  lockConnectionCredential,
+  recordMcpHealth,
+  saveMcpIntegrations,
+  updateMcpIntegrations,
+} from './mcp-integrations'
+import { forgetNetsuiteCredential } from './netsuite-connection'
 import { appUrl } from './app-origin'
 
 /**
@@ -274,6 +281,8 @@ export async function completeMcpOauth(input: { state: string; code: string }): 
       sealedTokens: sealTokens(tokens),
     }
     await app.withTenant(state.tenantId, async () => {
+      // Signing in replaces whatever this connection was, certificate included.
+      await forgetNetsuiteCredential(state.tenantId, pending.slug)
       const all = await listMcpIntegrations(state.tenantId)
       const previous = all.find((entry) => entry.slug === pending.slug)
       const existing = all.filter((entry) => entry.slug !== pending.slug)
@@ -446,12 +455,6 @@ export async function mcpOauthHeaders(tenantId: string, entry: McpIntegrationEnt
 const refreshInFlight = new Map<string, Promise<StoredTokens>>()
 
 /**
- * Advisory-lock namespace for MCP credential writes. Paired with a hash of the
- * connection's key so two features cannot collide on the same lock id.
- */
-const MCP_LOCK_NAMESPACE = 0x6d63
-
-/**
  * Refresh one grant, once, however many runs want it at the same moment.
  *
  * A rotating refresh token cannot be minted from twice. Providers that rotate —
@@ -486,7 +489,7 @@ async function refreshSharedTokens(
   const work = (async (): Promise<StoredTokens> => {
     const app = db()
     return app.withTenant(tenantId, async () => {
-      await app.db.execute(sql`select pg_advisory_xact_lock(${MCP_LOCK_NAMESPACE}, hashtext(${key}))`)
+      await lockConnectionCredential(tenantId, slug)
 
       // Re-read under the lock: another process may have refreshed while we
       // queued, and its token set is the only valid one now.
@@ -508,9 +511,8 @@ async function refreshSharedTokens(
       })
 
       const sealed = sealTokens(refreshed)
-      await saveMcpIntegrations(
-        tenantId,
-        entries.map((entry) =>
+      await updateMcpIntegrations(tenantId, (latest) =>
+        latest.map((entry) =>
           entry.slug === slug && entry.oauth ? { ...entry, oauth: { ...entry.oauth, sealedTokens: sealed } } : entry,
         ),
       )

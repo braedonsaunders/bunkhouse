@@ -4,6 +4,7 @@ import type { McpIntegrationEntry } from '../db/schema'
 import { db } from '../db/client'
 import { listMcpIntegrations, readMcpHealth, recordMcpHealth } from './mcp-integrations'
 import { refreshGrantIfDue } from './mcp-oauth'
+import { maintainNetsuiteConnection, probeNetsuite } from './netsuite-connection'
 import { resolveIntegrationHeaders } from './agent-abilities'
 import { listAuthoredSystems, probeAuthoredSystem } from './authored-systems'
 
@@ -33,6 +34,18 @@ export type SystemProbe =
 export async function probeSystem(tenantId: string, entry: McpIntegrationEntry): Promise<SystemProbe> {
   const app = db()
   try {
+    if (entry.netsuite) {
+      const { tools, warning } = await probeNetsuite(tenantId, entry)
+      await app.withTenant(tenantId, () =>
+        recordMcpHealth(tenantId, entry.slug, {
+          status: 'ok',
+          checkedAt: Date.now(),
+          toolCount: tools.length,
+          ...(warning ? { warning } : {}),
+        }),
+      )
+      return { ok: true, tools }
+    }
     const headers = await app.withTenantContext(tenantId, () => resolveIntegrationHeaders(tenantId, entry))
     const connection = await connectMcpServers([
       { slug: entry.slug, url: entry.url, ...(headers ? { headers } : {}) },
@@ -76,6 +89,9 @@ export async function probeSystem(tenantId: string, entry: McpIntegrationEntry):
  * from a long weekend to a system that will not sign in and cannot be signed in
  * without a person. Touching it on a schedule keeps it current whether or not
  * an agent happened to need it.
+ *
+ * The built-in NetSuite connection has no refresh token to keep alive. What it
+ * has is a certificate with an end date, replaced here months ahead of it.
  */
 export async function systemsHousekeeping(
   tenantId: string,
@@ -92,7 +108,9 @@ export async function systemsHousekeeping(
     // Renewal first: a probe on a lapsed grant would report a failure the pass
     // is about to fix anyway.
     try {
-      if (await refreshGrantIfDue(tenantId, entry)) renewed.push(entry.label)
+      if (entry.netsuite ? await maintainNetsuiteConnection(tenantId, entry) : await refreshGrantIfDue(tenantId, entry)) {
+        renewed.push(entry.label)
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       await app.withTenant(tenantId, () =>

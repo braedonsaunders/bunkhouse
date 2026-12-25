@@ -15,7 +15,7 @@
     "pretest": "pnpm test:desk-security",
     "test": "node scripts/run-tests.mjs",
     "test:product-ui": "node scripts/run-tsx.mjs --node-option=--import=./scripts/pin-test-env.mjs --node-option=--conditions=react-server scripts/product-ui.test.mts",
-    "test:db": "node scripts/run-tsx.mjs --node-option=--conditions=react-server scripts/db-claims.test.mts",
+    "test:db": "node scripts/run-tsx.mjs --node-option=--conditions=react-server scripts/db-claims.test.mts && node scripts/run-tsx.mjs --node-option=--conditions=react-server scripts/netsuite-connection.test.mts",
     "test:desk-security": "node scripts/run-tsx.mjs --node-option=--import=./scripts/pin-test-env.mjs --node-option=--conditions=react-server scripts/desk-security.test.mts",
     "test:db:harness": "node scripts/run-tsx.mjs --node-option=--conditions=react-server scripts/test-db-harness.mts",
     "test:e2e": "node scripts/run-tsx.mjs --node-option=--conditions=react-server scripts/test-e2e-harness.mts",
