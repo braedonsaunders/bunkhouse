@@ -138,7 +138,14 @@ test('a release needs no access to the company network and pins what it ships', 
   assert.match(release, /flux push artifact "oci:\/\/\$IMAGE_NAME-deploy:\$VERSION"/)
 })
 
-type Manifest = { kind: string; metadata: { name: string }; spec: any }
+type Container = { name: string; command?: string[]; env: { name: string }[]; securityContext?: unknown }
+type Manifest = {
+  kind: string
+  spec: {
+    strategy: { type?: string; rollingUpdate: { maxUnavailable: number } }
+    template: { spec: { terminationGracePeriodSeconds: number; containers: Container[] } }
+  }
+}
 const manifests = async (file: string) =>
   (await readRepo(`deploy/k8s/${file}`)).split(/^---$/m).map((part) => parse(part) as Manifest)
 
@@ -147,7 +154,7 @@ test('the database migrates in its own step, never from an app copy', async () =
   assert.equal(job.kind, 'Job')
   assert.match(JSON.stringify(job.spec), /scripts\/migrate\.mts/)
   const web = (await manifests('app/web.yaml')).find((m) => m.kind === 'Deployment')!
-  const container = web.spec.template.spec.containers[0]
+  const container = web.spec.template.spec.containers[0]!
   // The image's own CMD migrates first. Two web copies would race it.
   assert.ok(container.command, 'web overrides the image command')
   assert.doesNotMatch(JSON.stringify(container.command), /migrate/)
@@ -164,11 +171,11 @@ test('the worker may finish its runs before an update ends it', async () => {
 
 test('desks get two devices and one capability, and share a network with their proxy', async () => {
   const desks = (await manifests('app/desks.yaml')).find((m) => m.kind === 'Deployment')!
-  const [runner, proxy] = desks.spec.template.spec.containers
+  const [runner, proxy] = desks.spec.template.spec.containers as [Container, Container]
   assert.equal(runner.name, 'runner')
   assert.equal(proxy.name, 'egress-proxy', 'one pod is one network, so guest traffic always finds the proxy')
   assert.deepEqual(runner.securityContext, { capabilities: { add: ['NET_ADMIN'] } }, 'never privileged')
   assert.equal(desks.spec.strategy.type, 'Recreate', 'two runners must never share the disks')
-  const names = runner.env.map((entry: { name: string }) => entry.name).join(' ')
+  const names = runner.env.map((entry) => entry.name).join(' ')
   assert.doesNotMatch(names, /DB_URL|REDIS|STORAGE|APPKIT_SECRET/, 'the runner holds nothing worth taking')
 })
