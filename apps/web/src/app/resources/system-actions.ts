@@ -302,7 +302,7 @@ export async function prepareNetsuiteSetupAction(input: {
   /** Throw away the certificate already on screen and make another. */
   fresh?: boolean
 }): Promise<{ ok: true; setup: NetsuiteSetupView } | { ok: false; message: string }> {
-  const tenantId = await resolveTenantId()
+  const { tenantId } = await requireTenantPermission('resources.manage')
   if (!NETSUITE_SLUG.test(input.slug)) return { ok: false, message: 'Use lowercase letters, numbers and underscores for the slug.' }
   try {
     return { ok: true, setup: await prepareNetsuiteSetup(tenantId, input.slug, input.fresh === true) }
