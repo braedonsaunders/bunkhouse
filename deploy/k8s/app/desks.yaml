@@ -46,8 +46,8 @@ spec:
           image: bunkhouse
           command: [sh, -c, "NODE_OPTIONS=--conditions=react-server exec apps/web/node_modules/.bin/tsx apps/web/scripts/egress-proxy.mts"]
           env: [{name: PORT, value: "3128"}, {name: BUNKHOUSE_EGRESS_HTTP_PORT, value: "3129"}, {name: BUNKHOUSE_EGRESS_HTTPS_PORT, value: "3130"}]
-          readinessProbe: {tcpSocket: {port: 3129}, periodSeconds: 10}
-          livenessProbe: {tcpSocket: {port: 3129}, periodSeconds: 30, failureThreshold: 5}
+          readinessProbe: {tcpSocket: {port: 3128}, periodSeconds: 10}
+          livenessProbe: {tcpSocket: {port: 3128}, periodSeconds: 30, failureThreshold: 5}
           resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 1Gi}}
       volumes: [{name: disks, persistentVolumeClaim: {claimName: desks}}]
 ---
