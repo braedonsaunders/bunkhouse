@@ -2,108 +2,6 @@
   "version": 1,
   "runs": [
     {
-      "at": "2026-09-11T23:07:56.104Z",
-      "sha": "c4602a24fe4dc4443907bcd2505146e67edb8465",
-      "pr": null,
-      "actor": "braedonsaunders",
-      "files": 499,
-      "functions": 1773,
-      "loc": 144013,
-      "languages": 14,
-      "topLanguages": [
-        {
-          "ext": "ts",
-          "pct": 39,
-          "lines": 55629
-        },
-        {
-          "ext": "tsx",
-          "pct": 23,
-          "lines": 33796
-        },
-        {
-          "ext": "json",
-          "pct": 19,
-          "lines": 26714
-        },
-        {
-          "ext": "yaml",
-          "pct": 12,
-          "lines": 17084
-        },
-        {
-          "ext": "sql",
-          "pct": 3,
-          "lines": 4454
-        }
-      ],
-      "dead": 45,
-      "deadPct": 2.5,
-      "circular": 1,
-      "godObjects": 1,
-      "avgCoupling": 3.2,
-      "securityIssues": 46,
-      "patterns": 7,
-      "duplicates": 14,
-      "layerViolations": 345,
-      "connections": 1580,
-      "avgFnLines": 15.5,
-      "longestFn": 16,
-      "testFiles": 4,
-      "testRatio": 0.8,
-      "topFolders": [
-        {
-          "name": "apps",
-          "count": 368
-        },
-        {
-          "name": "migrations",
-          "count": 77
-        },
-        {
-          "name": "packages",
-          "count": 28
-        },
-        {
-          "name": "root",
-          "count": 13
-        },
-        {
-          "name": "deploy",
-          "count": 11
-        }
-      ],
-      "folders": 5,
-      "grade": "D",
-      "score": 69,
-      "topBlast": {
-        "path": "apps/web/src/db/client.ts",
-        "direct": 103,
-        "transitive": 258,
-        "total": 361
-      },
-      "fragility": [
-        {
-          "path": "apps/web/src/db/client.ts",
-          "direct": 103,
-          "transitive": 258,
-          "total": 361
-        },
-        {
-          "path": "deploy/desk-image/agent/desk-guest-agent.mjs",
-          "direct": 50,
-          "transitive": 221,
-          "total": 271
-        },
-        {
-          "path": "deploy/desk-image/agent/atspi-dump.py",
-          "direct": 23,
-          "transitive": 235,
-          "total": 258
-        }
-      ]
-    },
-    {
       "at": "2026-09-12T00:52:27.881Z",
       "sha": "6951dc327dd939eb50daf5c10261e7ff1b9e150b",
       "pr": null,
@@ -3058,6 +2956,108 @@
           "direct": 52,
           "transitive": 250,
           "total": 302
+        }
+      ]
+    },
+    {
+      "at": "2026-12-25T16:09:29.178Z",
+      "sha": "5ca95bdcabdb6db6f1b3d6af200ea3a458d0e5f7",
+      "pr": null,
+      "actor": "braedonsaunders",
+      "files": 521,
+      "functions": 1910,
+      "loc": 150245,
+      "languages": 14,
+      "topLanguages": [
+        {
+          "ext": "ts",
+          "pct": 40,
+          "lines": 59724
+        },
+        {
+          "ext": "tsx",
+          "pct": 23,
+          "lines": 35224
+        },
+        {
+          "ext": "json",
+          "pct": 18,
+          "lines": 26734
+        },
+        {
+          "ext": "yaml",
+          "pct": 12,
+          "lines": 17561
+        },
+        {
+          "ext": "sql",
+          "pct": 3,
+          "lines": 4593
+        }
+      ],
+      "dead": 47,
+      "deadPct": 2.5,
+      "circular": 1,
+      "godObjects": 1,
+      "avgCoupling": 3.5,
+      "securityIssues": 52,
+      "patterns": 7,
+      "duplicates": 14,
+      "layerViolations": 388,
+      "connections": 1804,
+      "avgFnLines": 15.6,
+      "longestFn": 16,
+      "testFiles": 4,
+      "testRatio": 0.8,
+      "topFolders": [
+        {
+          "name": "apps",
+          "count": 376
+        },
+        {
+          "name": "migrations",
+          "count": 79
+        },
+        {
+          "name": "packages",
+          "count": 29
+        },
+        {
+          "name": "deploy",
+          "count": 22
+        },
+        {
+          "name": "root",
+          "count": 13
+        }
+      ],
+      "folders": 5,
+      "grade": "D",
+      "score": 69,
+      "topBlast": {
+        "path": "apps/web/src/db/client.ts",
+        "direct": 105,
+        "transitive": 281,
+        "total": 386
+      },
+      "fragility": [
+        {
+          "path": "apps/web/src/db/client.ts",
+          "direct": 105,
+          "transitive": 281,
+          "total": 386
+        },
+        {
+          "path": "apps/web/src/lib/chat-dashboard.ts",
+          "direct": 87,
+          "transitive": 259,
+          "total": 346
+        },
+        {
+          "path": "deploy/desk-image/agent/desk-guest-agent.mjs",
+          "direct": 53,
+          "transitive": 255,
+          "total": 308
         }
       ]
     }
