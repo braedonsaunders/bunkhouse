@@ -74,6 +74,7 @@ RUN apt-get update \
 # Dev dependencies stay in (tsx, typescript run at runtime); NODE_ENV becomes
 # production only when the processes start.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
 COPY apps/web/package.json apps/web/
 COPY packages/acp/package.json packages/acp/
 COPY packages/roles/package.json packages/roles/

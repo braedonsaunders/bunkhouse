@@ -26,6 +26,11 @@ overrides:
   domutils@<4.1.0: 4.1.0
   es-toolkit@>=1.26.0 <1.53.1: 1.53.1
 
+patchedDependencies:
+  '@braedonsaunders/appkit-storage@1.0.1':
+    hash: fd48bfcc5c59ddccb13d760321e86ce4b6023fc5f3f27a71d15dbe1e2123abc5
+    path: patches/@braedonsaunders__appkit-storage@1.0.1.patch
+
 importers:
 
   .: {}
@@ -139,7 +144,7 @@ importers:
         version: 0.2.0
       '@braedonsaunders/appkit-storage':
         specifier: ^1.0.0
-        version: 1.0.1(@braedonsaunders/appkit-ui@0.3.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tailwindcss@4.3.3))(lucide-react@1.27.0(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+        version: 1.0.1(patch_hash=fd48bfcc5c59ddccb13d760321e86ce4b6023fc5f3f27a71d15dbe1e2123abc5)(@braedonsaunders/appkit-ui@0.3.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tailwindcss@4.3.3))(lucide-react@1.27.0(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@braedonsaunders/appkit-superadmin':
         specifier: ^1.0.0
         version: 1.0.0(@braedonsaunders/appkit-db@0.2.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.4))(@braedonsaunders/appkit-ui@0.3.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tailwindcss@4.3.3))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.4)(pg@8.22.0))(lucide-react@1.27.0(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -8622,7 +8627,7 @@ snapshots:
     dependencies:
       '@braedonsaunders/appkit-crypto': 0.3.0
 
-  '@braedonsaunders/appkit-storage@1.0.1(@braedonsaunders/appkit-ui@0.3.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tailwindcss@4.3.3))(lucide-react@1.27.0(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+  '@braedonsaunders/appkit-storage@1.0.1(patch_hash=fd48bfcc5c59ddccb13d760321e86ce4b6023fc5f3f27a71d15dbe1e2123abc5)(@braedonsaunders/appkit-ui@0.3.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tailwindcss@4.3.3))(lucide-react@1.27.0(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@aws-sdk/client-s3': 3.1096.0
       '@aws-sdk/s3-request-presigner': 3.1096.0

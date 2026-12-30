@@ -1,0 +1,33 @@
+diff --git a/index.js b/index.js
+index a8c693f322421959afa7aba1ed089e8f8e65e0ac..9e0d746c1209556db1a6309bd98051c1cda004b0 100644
+--- a/index.js
++++ b/index.js
+@@ -182,6 +182,12 @@ export function createStorage(config) {
+         const value = error;
+         return value.$metadata?.httpStatusCode === 404 || ['NoSuchBucketPolicy', 'NoSuchLifecycleConfiguration', 'NoSuchPolicy', 'NotFound'].includes(value.name ?? value.code ?? value.Code ?? '');
+     }
++    // Some S3 servers have no lifecycle API. Their operator removes objects tagged pending or transient,
++    // and unfinished multipart uploads, after a day. Same change as in appkit-storage 3.1.1.
++    function notImplemented(error) {
++        const value = error;
++        return value.$metadata?.httpStatusCode === 501 || (value.name ?? value.code ?? value.Code) === 'NotImplemented';
++    }
+     async function ensureReady() {
+         try {
+             await client.send(new HeadBucketCommand({ Bucket }));
+@@ -211,10 +217,13 @@ export function createStorage(config) {
+             existing = (await client.send(new GetBucketLifecycleConfigurationCommand({ Bucket }))).Rules ?? [];
+         }
+         catch (error) {
+-            if (!missingPolicy(error))
++            if (notImplemented(error))
++                existing = null;
++            else if (!missingPolicy(error))
+                 throw error;
+         }
+-        await client.send(new PutBucketLifecycleConfigurationCommand({ Bucket, LifecycleConfiguration: { Rules: withManagedStorageLifecycleRules(existing, stateTagKey) } }));
++        if (existing)
++            await client.send(new PutBucketLifecycleConfigurationCommand({ Bucket, LifecycleConfiguration: { Rules: withManagedStorageLifecycleRules(existing, stateTagKey) } }));
+         const probeKey = `_privacy-probe/${randomUUID()}`;
+         await put({ key: probeKey, body: new Uint8Array([1]), contentType: 'application/octet-stream' });
+         try {
